@@ -17,6 +17,14 @@ const CONFIG = {
   displayHoldMs: 5000,        // 按键后结果显示多久
 };
 
+// 模型文件从 GitHub 加载（不放 ESP32 的 SD 卡），好处是快、换模型只用推新 commit/改 tag。
+// 要求：手机连的 WiFi 要能同时到外网和到 ESP32（比如学校 WiFi，ESP32 站点模式接进去）。
+// 用 raw.githubusercontent.com，不用 jsDelivr——实测过 jsDelivr 的 GitHub CDN 有「整个仓库打包
+// 不能超过 50MB」的限制，这个项目模型+运行时加起来 94MB 会直接被拒绝（403），raw 没有这个限制。
+// 每次发布新模型：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
+const MODEL_TAG = 'v1.0.0';
+const MODEL_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${MODEL_TAG}/models`;
+
 const state = {
   sessions: { person: null, hat: null, gown: null },
   windowBuf: [],              // 每项: {hasPerson:bool, label:'grad'|'non_grad'|null}
@@ -116,9 +124,9 @@ async function loadModels() {
   log('加载模型中…');
   const opts = { executionProviders: ['wasm'] };
   const [personBuf, hatBuf, gownBuf] = await Promise.all([
-    loadModelBytes('./models/person.onnx'),
-    loadModelBytes('./models/has_hat.onnx'),
-    loadModelBytes('./models/has_gown.onnx'),
+    loadModelBytes(`${MODEL_BASE_URL}/person.onnx`),
+    loadModelBytes(`${MODEL_BASE_URL}/has_hat.onnx`),
+    loadModelBytes(`${MODEL_BASE_URL}/has_gown.onnx`),
   ]);
   const [person, hat, gown] = await Promise.all([
     ort.InferenceSession.create(new Uint8Array(personBuf), opts),

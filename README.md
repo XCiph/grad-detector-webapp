@@ -3,46 +3,65 @@
 整个推理（人体检测 + has_hat + has_gown 两个二分类器）都在手机浏览器里用 ONNX Runtime Web 跑，
 不需要常开一台电脑当后端。
 
-## 部署架构（重要：页面和模型必须由 ESP32 同源托管）
+## 部署架构：页面+运行时在 ESP32，模型文件在 GitHub
 
-**`index.html`、`app.js`、`vendor/`、`models/` 这一整个 `webapp/` 目录都要放到 ESP32 能提供的
-Web 服务器下（比如 SD 卡 + ESP32 的静态文件服务），不能把页面放在 GitHub Pages 之类的外部
-HTTPS 托管上。** 原因：
+- **ESP32 托管**：`index.html`、`app.js`、`vendor/`（onnxruntime-web 运行时，约 42MB）、
+  `/capture`、`/result` 接口。这部分不常变，放 SD 卡一次性烧录就行。
+- **GitHub 托管**：`models/*.onnx`（约 52MB，训练模型更新后只用推新 commit）。地址固定格式是
+  `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/<tag>/models/<文件名>`，
+  当前仓库：https://github.com/XCiph/grad-detector-webapp ，当前用的 tag 是 `v1.0.0`
+  （写在 `app.js` 顶部的 `MODEL_TAG`）。
+
+**前提条件**：手机连的 WiFi 必须**同时**能到外网（连 GitHub）和能到 ESP32——ESP32 要以
+"站点模式"加入一个本身有外网的路由器（比如学校 WiFi），而不是自己开一个孤立热点。
+
+### 为什么不用 jsDelivr
+
+一开始想用 jsDelivr（`cdn.jsdelivr.net/gh/...`，专门给 GitHub 文件当 CDN 用，缓存比
+`raw.githubusercontent.com` 好很多），但**实测**它对 GitHub 仓库有"整个仓库打包不超过 50MB"
+的限制——这个项目 `vendor/`+`models/` 加起来 94MB，直接超限，请求模型文件会返回 403。
+所以改用没有这个限制的 `raw.githubusercontent.com`（缓存只有 5 分钟，但反正有 IndexedDB
+本地缓存兜底，缓存命中率不重要）。
+
+### 为什么不能把页面也放到 GitHub/外部 HTTPS 托管上
 
 - **Service Worker 需要安全上下文**（HTTPS 或 `localhost`），ESP32 托管的页面是 `http://192.168.x.x/`，
-  不满足条件，Service Worker 根本注册不上——所以这版已经**去掉了 Service Worker**，改用
-  IndexedDB 做模型缓存（见下）。这是实测踩过的坑：本地用 `http://localhost` 测的时候
-  Service Worker 工作正常，是因为 `localhost` 是安全上下文的特例豁免，掩盖了真实部署地址
-  （局域网 IP）下根本注册不了的事实。
-- **如果页面放在 HTTPS 的外部托管、再用 fetch 访问 ESP32 的 `http://`**，会被浏览器的"混合内容"
-  拦截挡掉，iOS Safari 管得最严。这个拦截发生在 CORS 检查**之前**，给 ESP32 的响应加
-  `Access-Control-Allow-Origin` 并不能解决，除非 ESP32 自己也签 HTTPS 证书（自签名证书在
-  Safari/WKWebView 里基本用不了，会弹警告或直接拒绝）。所以"页面外部托管 + ESP32 本地"这条路
-  线基本走不通，不是"可以但要牺牲离线能力"，是**根本连不上**。
-
-结论：ESP32 既是摄像头/屏幕的控制端，也是这个页面和模型文件的托管方，全部走同源 `http://`，
-没有安全上下文、也没有跨源，两个问题一起绕开。
-
-ESP32 需要提供：
-
-- 静态文件服务：`index.html`、`app.js`、`vendor/*`、`models/*.onnx`（模型放 SD 卡即可，共约 50MB）
-- `GET /capture` —— 返回当前摄像头画面（jpeg/png 二进制）
-- `GET /result?label=grad|non_grad|none` —— 显示判定结果
+  不满足条件，Service Worker 根本注册不上——所以这版**没有用 Service Worker**，模型缓存改用
+  IndexedDB（见下）。这是实测踩过的坑：本地用 `http://localhost` 测的时候 Service Worker
+  工作正常，是因为 `localhost` 是安全上下文的特例豁免，掩盖了真实部署地址（局域网 IP）下
+  根本注册不了的事实。
+- **如果页面放在 HTTPS 外部托管、再用 fetch 访问 ESP32 的 `http://`**（反过来的方向），会被
+  浏览器的"混合内容"拦截挡掉，iOS Safari 管得最严。这个拦截发生在 CORS 检查**之前**，给
+  ESP32 的响应加 `Access-Control-Allow-Origin` 并不能解决，除非 ESP32 自己也签 HTTPS 证书
+  （自签名证书在 Safari/WKWebView 里基本用不了）。
+- **HTTP 页面 fetch HTTPS 资源（现在这个方向）是没问题的**——这是"升级"不是"降级"，混合内容
+  只管后者，所以"ESP32(http) 托管页面 + GitHub(https) 托管模型"这个组合是安全的，实测过
+  CORS 头也没问题（`raw.githubusercontent.com` 本身就带 `Access-Control-Allow-Origin: *`）。
 
 ## 模型缓存：IndexedDB，不是 Service Worker
 
-第一次打开页面会从 ESP32 下载 3 个模型文件（约 50MB），存进浏览器的 IndexedDB；之后再打开同一个
-页面，`app.js` 会先查 IndexedDB，命中就直接用缓存，不再重新下载——每次都是读本地，不依赖
-ESP32 的 Web 服务器速度，也不依赖安全上下文。换了新模型文件后，把 `app.js` 里
-`MODEL_CACHE_VERSION` 的值改一下（比如 `v1` → `v2`），旧缓存会自然失效，不用手动清理。
+第一次打开页面会从 GitHub 下载 3 个模型文件（约 52MB），存进浏览器的 IndexedDB；之后再打开
+同一个页面，`app.js` 会先查 IndexedDB，命中就直接用缓存，不再重新下载——哪怕之后手机连的
+WiFi 没有外网了（比如活动当天 ESP32 WiFi 恰好断网），只要之前成功加载过一次，缓存的模型
+照样能用。换了新模型版本后，把 `app.js` 里的 `MODEL_TAG` 改成新 tag，旧缓存会因为 URL
+变了自然失效，不用手动清理。
 
-`index.html`/`app.js` 本身很小，每次都直接从 ESP32 读，不特意缓存。
+`index.html`/`app.js`/`vendor/*` 都从 ESP32 读，不缓存（本来就小、本来就快）。
+
+## 发布新模型的流程
+
+1. 重新训练/导出新的 `.onnx` 文件，替换 `webapp/models/` 下对应文件。
+2. `git add -A && git commit -m "..."`，`git push`。
+3. 打一个新 tag，比如 `git tag v1.1.0 && git push origin v1.1.0`（**不要**用 `@main` 这种浮动
+   引用，万一有人在你推送到一半的时候打开页面，拿到的文件可能是不完整/不一致的版本）。
+4. 把 `app.js` 顶部的 `MODEL_TAG` 改成 `v1.1.0`，更新 ESP32 上的 `app.js`（这个文件本身很小，
+   直接覆盖烧录就行，不用动模型文件和 vendor/）。
 
 ## 文件说明
 
 - `index.html` / `app.js` —— 页面和全部逻辑（取帧 → 人体检测 → 裁剪 → 两个分类器 → 滑动窗口 → 按键）
-- `models/*.onnx` —— 从训练好的 `.pt` 导出的 ONNX 模型（人体检测用 `yolo11n.pt`，两个分类器是 `grad_cls_hat` / `grad_cls_gown`）
-- `vendor/` —— onnxruntime-web 的运行时文件（纯 wasm 版本，不含 WebGPU，不需要服务器设置特殊的跨源隔离响应头）
+- `models/*.onnx` —— 从训练好的 `.pt` 导出的 ONNX 模型（人体检测用 `yolo11n.pt`，两个分类器是 `grad_cls_hat` / `grad_cls_gown`）。**这个文件夹本身推到 GitHub 仓库里，不需要放 ESP32 的 SD 卡**
+- `vendor/` —— onnxruntime-web 的运行时文件（纯 wasm 版本，不含 WebGPU，不需要服务器设置特殊的跨源隔离响应头）。**这个要放 ESP32 的 SD 卡**
 - `test_classifiers.mjs` / `test_detector.mjs` / `test_pipeline.mjs` —— Node 验证脚本，用来确认浏览器端的预处理逻辑和 Python/ultralytics 的真实预测一致
 - `package.json` —— 只是给上面这几个验证脚本用的开发依赖，**部署到手机上的页面本身不需要它**
 
@@ -62,29 +81,28 @@ ESP32 的 Web 服务器速度，也不依赖安全上下文。换了新模型文
    `text/plain` 的 MIME 类型发送，浏览器的 ES module 动态 import 会直接拒绝加载。ESP32 的
    Web 服务器库要确认一下 `.mjs`/`.wasm` 的 MIME 类型有没有设对（`text/javascript` /
    `application/wasm`），否则会复现同样的问题。
-4. **Service Worker 在 `http://IP` 下无法注册**（本次修复，见上面"部署架构"一节）——已经从
-   方案里去掉了，改用 IndexedDB。
+4. **Service Worker 在 `http://IP` 下无法注册**——已经从方案里去掉了，改用 IndexedDB。
+5. **jsDelivr 的 GitHub CDN 对整个仓库有 50MB 打包上限**——这个项目超限，改用
+   `raw.githubusercontent.com`。
 
 ## 已经验证过的部分（用真实数据跑过，不是只写代码没测）
 
 - 人体检测 + 分类器的 JS 预处理逻辑，用 Node（onnxruntime-node + sharp）对照 Python 的真实预测结果验证过。
-- 整条链路（取图 → 检测 → 裁剪 → 两个分类器 → grad/non_grad）在真实 Chromium 里（Puppeteer）跑通过，
-  模型能正常加载、处理本地测试图片、滑动窗口和按键逻辑都按预期工作。
-- IndexedDB 缓存验证过：第一次加载三个模型都走下载，刷新页面后三个模型都命中缓存、不再下载，
-  后续推理结果不受影响。
+- 整条链路（取图 → 检测 → 裁剪 → 两个分类器 → grad/non_grad）在真实 Chromium 里（Puppeteer）跑通过。
+- **模型从真实的 `raw.githubusercontent.com` 地址下载过**（不是本地模拟），3 个文件约 52MB，
+  实测耗时几秒；IndexedDB 缓存验证过：第一次走下载，刷新页面后三个模型都命中缓存、不再联网，
+  推理结果不受影响。
 - 用的是本地图片模拟 `/capture`，**没有连过真实 ESP32**，`/capture` 和 `/result` 的真实联调没做过，
   第一次接真硬件时请留意：ESP32 返回的图片格式、字段名、响应头是否符合预期。
 
 ## 还没做 / 需要你接手确认的部分
 
 1. **接真实 ESP32**：打开页面，在"本地测试图片"留空的情况下点"开始"，会真的去 fetch
-   `./capture`（同源相对路径）。第一次连调时建议先单独 curl 一下 `/capture`，确认返回的是合法图片二进制。
-2. **ESP32 的静态文件服务要确认**：
-   - SD 卡/文件系统要放得下约 94MB（`vendor/` 约 42MB + `models/` 约 52MB），读取速度会影响
-     首次加载（之后走 IndexedDB 缓存，和 ESP32 速度无关）。
-   - `.mjs`/`.wasm`/`.onnx` 的 MIME 类型要设对（见上面第 3 条）。
-   - 如果 ESP32 的 Web 服务器库支持设置 `Cache-Control` 响应头，给这几个静态文件加上长缓存
-     头也无妨（多一层保险），但不是必需的，IndexedDB 已经兜底了。
+   `./capture`（同源相对路径，走 ESP32）。第一次连调时建议先单独 curl 一下 `/capture`，
+   确认返回的是合法图片二进制。
+2. **ESP32 的静态文件服务要确认**（现在只需要 `vendor/` 约 42MB + `index.html`/`app.js`，不用再放 `models/`）：
+   - `.mjs`/`.wasm` 的 MIME 类型要设对（见上面第 3 条）。
+   - ESP32 要能连到学校 WiFi 的外网（站点模式，不是孤立热点），不然模型下载这步会失败。
 3. **参数需要用真实画面微调**：
    - `CONFIG.minBoxHeightFrac`（现在 0.40）——框多高才算"近距离"，装好摄像头后用真人走近测几次再调。
    - `CONFIG.captureIntervalMs`（现在 800ms）——取帧间隔，手机算力扛不住就调大。
