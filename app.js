@@ -17,13 +17,29 @@ const CONFIG = {
   displayHoldMs: 5000,        // 按键后结果显示多久
 };
 
-// 模型文件从 GitHub 加载（不放 ESP32 的 SD 卡），好处是快、换模型只用推新 commit/改 tag。
+// 模型文件 + onnxruntime-web 运行时都从 GitHub 加载，ESP32 只需要托管 index.html/app.js 这两个
+// 小文件（不用 SD 卡）。好处是快、换模型/运行时只用推新 commit+打新 tag。
 // 要求：手机连的 WiFi 要能同时到外网和到 ESP32（比如学校 WiFi，ESP32 站点模式接进去）。
 // 用 raw.githubusercontent.com，不用 jsDelivr——实测过 jsDelivr 的 GitHub CDN 有「整个仓库打包
-// 不能超过 50MB」的限制，这个项目模型+运行时加起来 94MB 会直接被拒绝（403），raw 没有这个限制。
-// 每次发布新模型：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
-const MODEL_TAG = 'v1.0.0';
-const MODEL_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${MODEL_TAG}/models`;
+// 不能超过 50MB」的限制，这个项目模型+运行时加起来快 70MB 会直接被拒绝（403），raw 没有这个限制。
+// 每次发布新模型/运行时：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
+const ASSET_TAG = 'v1.1.0';
+const ASSET_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${ASSET_TAG}`;
+const MODEL_BASE_URL = `${ASSET_BASE_URL}/models`;
+const VENDOR_BASE_URL = `${ASSET_BASE_URL}/vendor`;
+
+// onnxruntime-web 的 ort.wasm.min.js 会按自己这个 <script> 标签的 src 去同目录找 .wasm/.mjs
+// companion 文件——所以用动态插入 <script> 的方式加载（而不是写死在 index.html 里），能保证
+// vendor 的版本号和上面的 ASSET_TAG 保持一致，不用在两个文件里分别维护。
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`加载脚本失败: ${src}`));
+    document.head.appendChild(s);
+  });
+}
 
 const state = {
   sessions: { person: null, hat: null, gown: null },
@@ -483,6 +499,8 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
+    log('加载 onnxruntime-web 运行时…');
+    await loadScript(`${VENDOR_BASE_URL}/ort.wasm.min.js`);
     await loadModels();
   } catch (e) {
     log(`模型加载失败：${e.message}`);

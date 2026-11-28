@@ -3,17 +3,35 @@
 整个推理（人体检测 + has_hat + has_gown 两个二分类器）都在手机浏览器里用 ONNX Runtime Web 跑，
 不需要常开一台电脑当后端。
 
-## 部署架构：页面+运行时在 ESP32，模型文件在 GitHub
+## 部署架构：ESP32 只托管页面本身，模型 + 运行时都在 GitHub
 
-- **ESP32 托管**：`index.html`、`app.js`、`vendor/`（onnxruntime-web 运行时，约 42MB）、
-  `/capture`、`/result` 接口。这部分不常变，放 SD 卡一次性烧录就行。
-- **GitHub 托管**：`models/*.onnx`（约 52MB，训练模型更新后只用推新 commit）。地址固定格式是
-  `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/<tag>/models/<文件名>`，
-  当前仓库：https://github.com/XCiph/grad-detector-webapp ，当前用的 tag 是 `v1.0.0`
-  （写在 `app.js` 顶部的 `MODEL_TAG`）。
+- **ESP32 托管**：只有 `index.html`、`app.js`（几十 KB）、`/capture`、`/result` 接口——不需要
+  SD 卡，放 ESP32 自己的内部文件系统（SPIFFS/LittleFS）就够，省了 SD 卡的引脚。
+- **GitHub 托管**：`models/*.onnx`（约 52MB）+ `vendor/`（onnxruntime-web 运行时，精简过之后
+  约 15MB）。地址固定格式是
+  `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/<tag>/models|vendor/<文件名>`，
+  当前仓库：https://github.com/XCiph/grad-detector-webapp ，当前用的 tag 是 `v1.1.0`
+  （写在 `app.js` 顶部的 `ASSET_TAG`，模型和运行时共用同一个 tag，不用分别维护版本号）。
 
 **前提条件**：手机连的 WiFi 必须**同时**能到外网（连 GitHub）和能到 ESP32——ESP32 要以
-"站点模式"加入一个本身有外网的路由器（比如学校 WiFi），而不是自己开一个孤立热点。
+"站点模式"加入一个本身有外网的路由器（比如学校 WiFi），而不是自己开一个孤立热点。这一条
+从最早只有模型在 GitHub 的方案开始就是前提了，现在运行时也搬过去并没有新增这个要求。
+
+### vendor/ 为什么从 42MB 精简到了 15MB
+
+一开始为了"保险"把 threaded 和 asyncify(非线程)两套 wasm 都放进去了，实测（看浏览器真实发出的
+网络请求）发现：只要显式设置 `ort.env.wasm.numThreads = 1`，运行时**只会请求**
+`ort.wasm.min.js` + `ort-wasm-simd-threaded.mjs` + `ort-wasm-simd-threaded.wasm` 这三个文件，
+`.asyncify.*` 那一对（28.7MB，最大头）完全没用上，已经删掉了。
+
+### 运行时文件怎么从动态 URL 加载，还能让 onnxruntime-web 自动找到同目录的 .wasm
+
+`app.js` 里新增了 `loadScript()`，用 `document.createElement('script')` 动态插入
+`<script src="https://raw.../vendor/ort.wasm.min.js">`，而不是写死在 `index.html` 里——
+这样 `vendor/` 的版本号可以和 `models/` 共用同一个 `ASSET_TAG` 常量，不用在两个地方分别改。
+onnxruntime-web 内部是按**这个 script 标签自己的 src** 去同目录找 `.mjs`/`.wasm` 的，
+不管这个 src 是本地相对路径还是像这样的远程绝对 URL，原理一样，不需要手动设置
+`wasmPaths`——已经实测过动态插入的 script 标签这套机制一样生效。
 
 ### 为什么不用 jsDelivr
 
@@ -40,28 +58,35 @@
 
 ## 模型缓存：IndexedDB，不是 Service Worker
 
-第一次打开页面会从 GitHub 下载 3 个模型文件（约 52MB），存进浏览器的 IndexedDB；之后再打开
+第一次打开页面会从 GitHub 下载 3 个模型文件（约 52MB）存进浏览器的 IndexedDB；之后再打开
 同一个页面，`app.js` 会先查 IndexedDB，命中就直接用缓存，不再重新下载——哪怕之后手机连的
 WiFi 没有外网了（比如活动当天 ESP32 WiFi 恰好断网），只要之前成功加载过一次，缓存的模型
-照样能用。换了新模型版本后，把 `app.js` 里的 `MODEL_TAG` 改成新 tag，旧缓存会因为 URL
-变了自然失效，不用手动清理。
+照样能用。换了新版本后，把 `app.js` 里的 `ASSET_TAG` 改成新 tag，旧缓存会因为 URL 变了
+自然失效，不用手动清理。
 
-`index.html`/`app.js`/`vendor/*` 都从 ESP32 读，不缓存（本来就小、本来就快）。
+`vendor/` 的运行时文件（`ort.wasm.min.js` 及其 `.wasm`/`.mjs`）**没有**走 IndexedDB，只走
+浏览器自己的 HTTP 缓存——`raw.githubusercontent.com` 的 `Cache-Control` 只有 5 分钟
+（不是什么"正常的长缓存"，这点和一开始设想的不一样），所以第二次打开主要快在"不用重新下载
+52MB 模型"，运行时这 15MB 大概率还是会重新发请求（只是走 304 协商缓存，不是完全重新下载，
+只要网络在就还好）。如果以后发现这部分也需要离线可靠性，可以照搬模型那套 `loadModelBytes`
+的 IndexedDB 缓存逻辑，只是 onnxruntime-web 内部还会再找 `.mjs`/`.wasm` 这两层 companion
+文件，照搬之前要再花点时间处理路径解析，这次先不做，优先级不如模型缓存高。
 
-## 发布新模型的流程
+## 发布新模型/运行时的流程
 
-1. 重新训练/导出新的 `.onnx` 文件，替换 `webapp/models/` 下对应文件。
+1. 重新训练/导出新的 `.onnx` 文件，替换 `webapp/models/` 下对应文件（运行时文件基本不用动，
+   除非 onnxruntime-web 升级版本）。
 2. `git add -A && git commit -m "..."`，`git push`。
-3. 打一个新 tag，比如 `git tag v1.1.0 && git push origin v1.1.0`（**不要**用 `@main` 这种浮动
+3. 打一个新 tag，比如 `git tag v1.2.0 && git push origin v1.2.0`（**不要**用 `@main` 这种浮动
    引用，万一有人在你推送到一半的时候打开页面，拿到的文件可能是不完整/不一致的版本）。
-4. 把 `app.js` 顶部的 `MODEL_TAG` 改成 `v1.1.0`，更新 ESP32 上的 `app.js`（这个文件本身很小，
-   直接覆盖烧录就行，不用动模型文件和 vendor/）。
+4. 把 `app.js` 顶部的 `ASSET_TAG` 改成 `v1.2.0`，更新 ESP32 上的 `app.js`（这个文件本身很小，
+   直接覆盖烧录就行，模型和 vendor 都不用碰 ESP32）。
 
 ## 文件说明
 
-- `index.html` / `app.js` —— 页面和全部逻辑（取帧 → 人体检测 → 裁剪 → 两个分类器 → 滑动窗口 → 按键）
-- `models/*.onnx` —— 从训练好的 `.pt` 导出的 ONNX 模型（人体检测用 `yolo11n.pt`，两个分类器是 `grad_cls_hat` / `grad_cls_gown`）。**这个文件夹本身推到 GitHub 仓库里，不需要放 ESP32 的 SD 卡**
-- `vendor/` —— onnxruntime-web 的运行时文件（纯 wasm 版本，不含 WebGPU，不需要服务器设置特殊的跨源隔离响应头）。**这个要放 ESP32 的 SD 卡**
+- `index.html` / `app.js` —— 页面和全部逻辑（取帧 → 人体检测 → 裁剪 → 两个分类器 → 滑动窗口 → 按键）。**这两个文件放 ESP32**
+- `models/*.onnx` —— 从训练好的 `.pt` 导出的 ONNX 模型（人体检测用 `yolo11n.pt`，两个分类器是 `grad_cls_hat` / `grad_cls_gown`）。**推到 GitHub 仓库，不放 ESP32**
+- `vendor/` —— onnxruntime-web 的运行时文件（纯 wasm 版本，不含 WebGPU，已经去掉了实际用不上的 asyncify 变体）。**推到 GitHub 仓库，不放 ESP32**
 - `test_classifiers.mjs` / `test_detector.mjs` / `test_pipeline.mjs` —— Node 验证脚本，用来确认浏览器端的预处理逻辑和 Python/ultralytics 的真实预测一致
 - `package.json` —— 只是给上面这几个验证脚本用的开发依赖，**部署到手机上的页面本身不需要它**
 
@@ -84,6 +109,9 @@ WiFi 没有外网了（比如活动当天 ESP32 WiFi 恰好断网），只要之
 4. **Service Worker 在 `http://IP` 下无法注册**——已经从方案里去掉了，改用 IndexedDB。
 5. **jsDelivr 的 GitHub CDN 对整个仓库有 50MB 打包上限**——这个项目超限，改用
    `raw.githubusercontent.com`。
+6. **不要把 `ort.min.js` 换成远程 URL**——那是含 WebGPU/jsep 的全量包，会去动态 import
+   `ort-wasm-simd-threaded.jsep.mjs`，这个文件没必要存在（纯 wasm 场景用不上），加载就会 404。
+   要用 `ort.wasm.min.js`（纯 CPU 版），和本地托管时用的是同一个文件，只是换成远程 URL。
 
 ## 已经验证过的部分（用真实数据跑过，不是只写代码没测）
 
@@ -100,9 +128,9 @@ WiFi 没有外网了（比如活动当天 ESP32 WiFi 恰好断网），只要之
 1. **接真实 ESP32**：打开页面，在"本地测试图片"留空的情况下点"开始"，会真的去 fetch
    `./capture`（同源相对路径，走 ESP32）。第一次连调时建议先单独 curl 一下 `/capture`，
    确认返回的是合法图片二进制。
-2. **ESP32 的静态文件服务要确认**（现在只需要 `vendor/` 约 42MB + `index.html`/`app.js`，不用再放 `models/`）：
-   - `.mjs`/`.wasm` 的 MIME 类型要设对（见上面第 3 条）。
-   - ESP32 要能连到学校 WiFi 的外网（站点模式，不是孤立热点），不然模型下载这步会失败。
+2. **ESP32 现在只需要放 `index.html`/`app.js` 这两个小文件**，`vendor/`/`models/` 都不用放了，
+   SPIFFS/LittleFS 够用，不需要 SD 卡。ESP32 要能连到学校 WiFi 的外网（站点模式，不是孤立
+   热点），不然模型/运行时下载这步会失败。
 3. **参数需要用真实画面微调**：
    - `CONFIG.minBoxHeightFrac`（现在 0.40）——框多高才算"近距离"，装好摄像头后用真人走近测几次再调。
    - `CONFIG.captureIntervalMs`（现在 800ms）——取帧间隔，手机算力扛不住就调大。
