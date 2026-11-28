@@ -1,0 +1,14 @@
+{
+  "name": "grad-detector-webapp",
+  "version": "1.0.0",
+  "description": "仅供开发用：onnxruntime-web 的 vendor 文件来源 + 跑 test_*.mjs 验证脚本需要的依赖。部署到手机上的页面本身不需要 node_modules，只需要 index.html/app.js/vendor/models 这几个静态文件（全部由 ESP32 同源托管，同源托管，不需要 sw.js）。",
+  "scripts": {
+    "test": "node test_classifiers.mjs && node test_detector.mjs && node test_pipeline.mjs"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "onnxruntime-node": "^1.31.1",
+    "onnxruntime-web": "^1.31.1",
+    "sharp": "^0.32.6"
+  }
+}

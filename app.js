@@ -1,0 +1,482 @@
+// 毕业帽检测器 —— 浏览器端推理（人体检测 + has_hat / has_gown 两个二分类器）。
+// 所有计算都在手机浏览器里跑，ESP32 只提供 /capture（取一帧）和 /result?label=...（显示结果）两个接口。
+
+const CONFIG = {
+  // 页面现在由 ESP32 自己托管（同源），默认就用当前页面的地址，不用再填一个跨源地址——
+  // 跨源会撞上 HTTPS 页面访问 HTTP 接口的混合内容拦截（iOS Safari 尤其严格，加 CORS 头也没用，
+  // 混合内容拦截在 CORS 检查之前就把请求挡掉了）。这个输入框留着只是方便你本地开发时测试。
+  esp32Base: localStorage.getItem('esp32Base') || window.location.origin,
+  captureIntervalMs: 800,     // 多久拉一帧
+  windowSize: 5,              // 滑动窗口帧数
+  minQualifyingFrames: 3,     // 窗口里至少要有几帧"有合格的人"才给出 grad/non_grad，否则算"无近距离人员"
+  minBoxHeightFrac: 0.40,     // 人体框高 / 画面高，至少要达到这个比例才算"近距离"
+  personConfThresh: 0.40,     // 人体检测置信度阈值
+  cropPad: 0.10,              // 裁剪时四周留白比例，和 07_crop_persons.py 的 PAD 保持一致
+  detectSize: 320,            // 人体检测器输入边长
+  clsSize: 256,               // 两个分类器的输入边长，和训练时 imgsz 保持一致
+  displayHoldMs: 5000,        // 按键后结果显示多久
+};
+
+const state = {
+  sessions: { person: null, hat: null, gown: null },
+  windowBuf: [],              // 每项: {hasPerson:bool, label:'grad'|'non_grad'|null}
+  running: false,
+  loopTimer: null,
+  lastFrame: null,            // 最近一次抓到的 ImageBitmap，供按键保存测试样本用
+  lastBox: null,
+  mockImages: [],             // 本地测试图片（没有真 ESP32 时用）
+  mockIdx: 0,
+  modelsReady: false,
+};
+
+function log(msg) {
+  const el = document.getElementById('log');
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  el.prepend(line);
+  while (el.childNodes.length > 50) el.removeChild(el.lastChild);
+  console.log(msg);
+}
+
+// ---------- 模型缓存（IndexedDB，不依赖 Service Worker / 安全上下文） ----------
+//
+// Service Worker 需要"安全上下文"（HTTPS 或 localhost）才能注册，ESP32 托管的页面是
+// 普通 http://，Service Worker 根本注册不上——这是实测踩过的坑，不是猜的。IndexedDB
+// 没有这个限制，http 下一样能用，所以模型文件的本地缓存改成手写 IndexedDB 读写。
+
+const MODEL_CACHE_DB = 'grad-detector-cache';
+const MODEL_CACHE_STORE = 'models';
+const MODEL_CACHE_VERSION = 'v1'; // 换了模型文件就改这个版本号，旧缓存自然失效，不用手动清
+
+function openCacheDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(MODEL_CACHE_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(MODEL_CACHE_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key) {
+  const db = await openCacheDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MODEL_CACHE_STORE, 'readonly');
+    const req = tx.objectStore(MODEL_CACHE_STORE).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key, value) {
+  const db = await openCacheDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MODEL_CACHE_STORE, 'readwrite');
+    tx.objectStore(MODEL_CACHE_STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// 下载一个模型文件的字节内容，优先用 IndexedDB 里缓存的版本，没有的话从 ESP32 下载并存起来。
+async function loadModelBytes(url) {
+  const key = `${MODEL_CACHE_VERSION}:${url}`;
+  try {
+    const cached = await idbGet(key);
+    if (cached) {
+      log(`${url} 命中本地缓存（IndexedDB），跳过下载`);
+      return cached;
+    }
+  } catch (e) {
+    console.warn('读取 IndexedDB 缓存失败，改为直接下载：', e);
+  }
+
+  log(`${url} 本地没有缓存，从 ESP32 下载中…`);
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`下载 ${url} 失败: ${res.status}`);
+  const buf = await res.arrayBuffer();
+  try {
+    await idbSet(key, buf);
+  } catch (e) {
+    console.warn('写入 IndexedDB 缓存失败（可能是存储空间不足，不影响本次使用）：', e);
+  }
+  return buf;
+}
+
+// ---------- 模型加载 ----------
+
+async function loadModels() {
+  // 不手动设置 wasmPaths——ort.wasm.min.js 默认按自己的 <script src> 位置去找同目录下的
+  // .wasm/.mjs 文件，手动指定反而会和它自带的路径拼接出重复的 vendor/vendor/ 路径。
+  ort.env.wasm.numThreads = 1; // 单线程，不依赖 SharedArrayBuffer / 跨源隔离响应头，普通静态服务器就能跑
+
+  if (navigator.storage?.persist) {
+    navigator.storage.persist().catch(() => {}); // 尽量申请持久化存储，减少缓存被系统清掉的概率
+  }
+
+  log('加载模型中…');
+  const opts = { executionProviders: ['wasm'] };
+  const [personBuf, hatBuf, gownBuf] = await Promise.all([
+    loadModelBytes('./models/person.onnx'),
+    loadModelBytes('./models/has_hat.onnx'),
+    loadModelBytes('./models/has_gown.onnx'),
+  ]);
+  const [person, hat, gown] = await Promise.all([
+    ort.InferenceSession.create(new Uint8Array(personBuf), opts),
+    ort.InferenceSession.create(new Uint8Array(hatBuf), opts),
+    ort.InferenceSession.create(new Uint8Array(gownBuf), opts),
+  ]);
+  state.sessions = { person, hat, gown };
+  state.modelsReady = true;
+  log('模型加载完成');
+}
+
+// ---------- 图像预处理工具 ----------
+
+// 把 bitmap 以保持长宽比的方式缩放+填充到 size×size（YOLO 检测标准做法），
+// 返回画好的 canvas 以及用于把检测框坐标换算回原图的 scale/padX/padY。
+function letterbox(bitmap, size) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = 'rgb(114,114,114)';
+  ctx.fillRect(0, 0, size, size);
+
+  const scale = Math.min(size / bitmap.width, size / bitmap.height);
+  const newW = Math.round(bitmap.width * scale);
+  const newH = Math.round(bitmap.height * scale);
+  const padX = Math.floor((size - newW) / 2);
+  const padY = Math.floor((size - newH) / 2);
+  ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height, padX, padY, newW, newH);
+  return { canvas, scale, padX, padY };
+}
+
+// canvas(size×size, RGBA) -> Float32Array，CHW 排列，像素值归一化到 [0,1]。
+// 这是分类/检测模型唯一需要的预处理（训练时 DEFAULT_MEAN=0/STD=1，没有额外的均值方差归一化）。
+function canvasToCHWFloat(canvas, size) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const { data } = ctx.getImageData(0, 0, size, size);
+  const plane = size * size;
+  const out = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    out[i] = data[i * 4] / 255;              // R
+    out[plane + i] = data[i * 4 + 1] / 255;   // G
+    out[2 * plane + i] = data[i * 4 + 2] / 255; // B
+  }
+  return out;
+}
+
+// 四周留白地裁出一个框（保持这块区域本身的长宽比，还不要动 size）。
+function cropBoxRegion(bitmap, box) {
+  const w = bitmap.width, h = bitmap.height;
+  const bw = box.x2 - box.x1, bh = box.y2 - box.y1;
+  const px = CONFIG.cropPad * bw, py = CONFIG.cropPad * bh;
+  const cx1 = Math.max(0, box.x1 - px);
+  const cy1 = Math.max(0, box.y1 - py);
+  const cx2 = Math.min(w, box.x2 + px);
+  const cy2 = Math.min(h, box.y2 + py);
+  const cw = Math.max(1, Math.round(cx2 - cx1));
+  const ch = Math.max(1, Math.round(cy2 - cy1));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  canvas.getContext('2d').drawImage(bitmap, cx1, cy1, cx2 - cx1, cy2 - cy1, 0, 0, cw, ch);
+  return canvas;
+}
+
+// ultralytics classify 的真实预处理是"最短边 resize 到 size，再居中裁成 size×size"（torchvision
+// T.Resize(size)+T.CenterCrop(size)），不是直接拉伸——这是对照 Python 预测结果实测出来的，
+// 两者在非方形裁剪图上给出的结果会不一样，必须和训练/评估时保持一致。
+function resizeShortestSideThenCenterCrop(srcCanvas, size) {
+  const w = srcCanvas.width, h = srcCanvas.height;
+  const scale = size / Math.min(w, h);
+  const newW = Math.max(size, Math.round(w * scale));
+  const newH = Math.max(size, Math.round(h * scale));
+
+  const tmp = document.createElement('canvas');
+  tmp.width = newW;
+  tmp.height = newH;
+  tmp.getContext('2d').drawImage(srcCanvas, 0, 0, w, h, 0, 0, newW, newH);
+
+  const left = Math.floor((newW - size) / 2);
+  const top = Math.floor((newH - size) / 2);
+  const out = document.createElement('canvas');
+  out.width = size;
+  out.height = size;
+  out.getContext('2d', { willReadFrequently: true }).drawImage(tmp, left, top, size, size, 0, 0, size, size);
+  return out;
+}
+
+function cropForClassifier(bitmap, box, size) {
+  return resizeShortestSideThenCenterCrop(cropBoxRegion(bitmap, box), size);
+}
+
+// ---------- 人体检测 ----------
+
+// person.onnx 是带 NMS 导出的检测模型，输出 [1,300,6]，每行 [x1,y1,x2,y2,conf,cls]（像素坐标，相对 320×320 letterbox 画布）。
+async function runPersonDetector(bitmap) {
+  const size = CONFIG.detectSize;
+  const { canvas, scale, padX, padY } = letterbox(bitmap, size);
+  const input = canvasToCHWFloat(canvas, size);
+  const tensor = new ort.Tensor('float32', input, [1, 3, size, size]);
+  const out = await state.sessions.person.run({ images: tensor });
+  const outName = Object.keys(out)[0];
+  const data = out[outName].data;
+
+  const boxes = [];
+  const n = data.length / 6;
+  for (let i = 0; i < n; i++) {
+    const o = i * 6;
+    const x1 = data[o], y1 = data[o + 1], x2 = data[o + 2], y2 = data[o + 3];
+    const conf = data[o + 4], cls = data[o + 5];
+    if (cls !== 0 || conf < CONFIG.personConfThresh) continue;
+    // 把 letterbox 画布坐标换算回原图坐标
+    boxes.push({
+      x1: (x1 - padX) / scale,
+      y1: (y1 - padY) / scale,
+      x2: (x2 - padX) / scale,
+      y2: (y2 - padY) / scale,
+      conf,
+    });
+  }
+  return boxes;
+}
+
+function pickLargestQualifying(boxes, frameH) {
+  let best = null;
+  for (const b of boxes) {
+    const h = b.y2 - b.y1;
+    if (h / frameH < CONFIG.minBoxHeightFrac) continue;
+    if (!best || h > (best.y2 - best.y1)) best = b;
+  }
+  return best;
+}
+
+// ---------- 二分类器 ----------
+
+// 两个分类器的 class 0 都是正例（has_hat / has_gown），class 1 是负例，训练时确认过。
+async function runBinaryClassifier(session, canvas) {
+  const size = CONFIG.clsSize;
+  const input = canvasToCHWFloat(canvas, size);
+  const tensor = new ort.Tensor('float32', input, [1, 3, size, size]);
+  const out = await session.run({ images: tensor });
+  const outName = Object.keys(out)[0];
+  const logits = out[outName].data;
+  return logits[0] > logits[1]; // true = 正例
+}
+
+// ---------- 取帧（真 ESP32 或本地测试图） ----------
+
+async function captureFrame() {
+  if (state.mockImages.length > 0) {
+    const bitmap = state.mockImages[state.mockIdx % state.mockImages.length];
+    state.mockIdx++;
+    return bitmap;
+  }
+  const res = await fetch(CONFIG.esp32Base + '/capture', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`/capture 返回 ${res.status}`);
+  const blob = await res.blob();
+  return await createImageBitmap(blob);
+}
+
+// ---------- 滑动窗口 / 稳定结果 ----------
+
+function pushWindow(entry) {
+  state.windowBuf.push(entry);
+  if (state.windowBuf.length > CONFIG.windowSize) state.windowBuf.shift();
+}
+
+function computeStable() {
+  const withPerson = state.windowBuf.filter((e) => e.hasPerson);
+  if (withPerson.length < CONFIG.minQualifyingFrames) {
+    return { state: 'nobody' };
+  }
+  const gradCount = withPerson.filter((e) => e.label === 'grad').length;
+  return { state: gradCount > withPerson.length / 2 ? 'grad' : 'non_grad' };
+}
+
+// ---------- 主循环：单帧处理 ----------
+
+async function processOneFrame() {
+  let bitmap;
+  try {
+    bitmap = await captureFrame();
+  } catch (e) {
+    log(`取帧失败：${e.message}`);
+    pushWindow({ hasPerson: false, label: null });
+    updateUI();
+    return;
+  }
+
+  state.lastFrame = bitmap;
+
+  let boxes;
+  try {
+    boxes = await runPersonDetector(bitmap);
+  } catch (e) {
+    log(`人体检测出错：${e.message}`);
+    return;
+  }
+
+  const box = pickLargestQualifying(boxes, bitmap.height);
+  state.lastBox = box;
+
+  if (!box) {
+    pushWindow({ hasPerson: false, label: null });
+    updateUI();
+    drawPreview(bitmap, null, null);
+    return;
+  }
+
+  const crop = cropForClassifier(bitmap, box, CONFIG.clsSize);
+  let hasHat, hasGown;
+  try {
+    [hasHat, hasGown] = await Promise.all([
+      runBinaryClassifier(state.sessions.hat, crop),
+      runBinaryClassifier(state.sessions.gown, crop),
+    ]);
+  } catch (e) {
+    log(`分类出错：${e.message}`);
+    return;
+  }
+
+  const label = (hasHat || hasGown) ? 'grad' : 'non_grad';
+  pushWindow({ hasPerson: true, label });
+  updateUI();
+  drawPreview(bitmap, box, label);
+}
+
+// ---------- UI ----------
+
+function drawPreview(bitmap, box, label) {
+  const canvas = document.getElementById('preview');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0);
+  if (box) {
+    ctx.strokeStyle = label === 'grad' ? '#2ecc71' : '#e74c3c';
+    ctx.lineWidth = Math.max(2, bitmap.width * 0.01);
+    ctx.strokeRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1);
+    ctx.font = `${Math.round(bitmap.width * 0.04)}px sans-serif`;
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillText(label, box.x1, Math.max(0, box.y1 - 6));
+  }
+}
+
+function updateUI() {
+  const stable = computeStable();
+  const el = document.getElementById('stableResult');
+  const textMap = { grad: '毕业生 (grad)', non_grad: '非毕业生 (non_grad)', nobody: '无近距离人员' };
+  el.textContent = textMap[stable.state];
+  el.className = 'stable ' + stable.state;
+  document.getElementById('windowInfo').textContent =
+    `窗口: [${state.windowBuf.map((e) => (e.hasPerson ? e.label : '·')).join(', ')}]`;
+}
+
+// ---------- 按键：发送结果给 ESP32 + 保存测试样本 ----------
+
+async function onJudgeButton() {
+  const stable = computeStable();
+  const labelForEsp32 = stable.state === 'nobody' ? 'none' : stable.state;
+
+  if (state.mockImages.length === 0) {
+    try {
+      const url = `${CONFIG.esp32Base}/result?label=${encodeURIComponent(labelForEsp32)}`;
+      await fetch(url);
+      log(`已发送结果给 ESP32: ${labelForEsp32}`);
+    } catch (e) {
+      log(`发送结果失败：${e.message}`);
+    }
+  } else {
+    log(`(模拟模式，不实际发送) 结果: ${labelForEsp32}`);
+  }
+
+  saveSample(stable.state);
+}
+
+// 把当前帧 + 检测框 + 稳定结果存成一张图，文件名带时间戳和结果，方便之后人工标注建测试集。
+function saveSample(stableState) {
+  if (!state.lastFrame) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = state.lastFrame.width;
+  canvas.height = state.lastFrame.height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(state.lastFrame, 0, 0);
+  if (state.lastBox) {
+    ctx.strokeStyle = '#f1c40f';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(state.lastBox.x1, state.lastBox.y1,
+      state.lastBox.x2 - state.lastBox.x1, state.lastBox.y2 - state.lastBox.y1);
+  }
+  canvas.toBlob((blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    a.download = `sample_${stableState}_${ts}.jpg`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }, 'image/jpeg', 0.92);
+}
+
+// ---------- 本地测试图片（没有真 ESP32 时用，调试/预览用） ----------
+
+async function loadMockImages(fileList) {
+  state.mockImages = [];
+  state.mockIdx = 0;
+  for (const file of fileList) {
+    state.mockImages.push(await createImageBitmap(file));
+  }
+  log(`已加载 ${state.mockImages.length} 张本地测试图片，将循环使用它们代替 ESP32 /capture`);
+}
+
+// ---------- 启动/停止循环 ----------
+
+function startLoop() {
+  if (state.running) return;
+  if (!state.modelsReady) {
+    log('模型还没加载好，先等加载完成再点开始');
+    return;
+  }
+  state.running = true;
+  document.getElementById('toggleBtn').textContent = '停止';
+  const tick = async () => {
+    if (!state.running) return;
+    await processOneFrame();
+    state.loopTimer = setTimeout(tick, CONFIG.captureIntervalMs);
+  };
+  tick();
+}
+
+function stopLoop() {
+  state.running = false;
+  clearTimeout(state.loopTimer);
+  document.getElementById('toggleBtn').textContent = '开始';
+}
+
+// ---------- 初始化 ----------
+
+window.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('esp32Base').value = CONFIG.esp32Base;
+  document.getElementById('esp32Base').addEventListener('change', (e) => {
+    CONFIG.esp32Base = e.target.value;
+    localStorage.setItem('esp32Base', CONFIG.esp32Base);
+  });
+
+  document.getElementById('toggleBtn').addEventListener('click', () => {
+    state.running ? stopLoop() : startLoop();
+  });
+
+  document.getElementById('judgeBtn').addEventListener('click', onJudgeButton);
+
+  document.getElementById('mockFiles').addEventListener('change', (e) => {
+    if (e.target.files.length > 0) loadMockImages(e.target.files);
+  });
+
+  try {
+    await loadModels();
+  } catch (e) {
+    log(`模型加载失败：${e.message}`);
+  }
+});

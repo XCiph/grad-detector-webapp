@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>毕业帽检测器</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; max-width: 480px; margin: 0 auto; padding: 12px; background: #111; color: #eee; }
+  h1 { font-size: 18px; }
+  fieldset { border: 1px solid #444; border-radius: 8px; margin-bottom: 12px; }
+  legend { padding: 0 6px; color: #aaa; font-size: 13px; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; }
+  button { padding: 10px 16px; font-size: 16px; border-radius: 8px; border: none; margin: 4px 4px 4px 0; }
+  #toggleBtn { background: #2980b9; color: white; }
+  #judgeBtn { background: #e67e22; color: white; font-weight: bold; }
+  .stable { font-size: 22px; font-weight: bold; padding: 10px; border-radius: 8px; text-align: center; }
+  .stable.grad { background: #1e5631; }
+  .stable.non_grad { background: #5a1e1e; }
+  .stable.nobody { background: #333; color: #999; }
+  #preview { width: 100%; border-radius: 8px; background: #000; margin-top: 8px; }
+  #windowInfo { color: #888; font-size: 12px; margin-top: 4px; }
+  #log { font-size: 11px; color: #777; max-height: 140px; overflow-y: auto; margin-top: 8px; font-family: monospace; }
+</style>
+</head>
+<body>
+<h1>🎓 毕业帽检测器</h1>
+
+<fieldset>
+  <legend>ESP32 地址</legend>
+  <input type="text" id="esp32Base" placeholder="http://192.168.4.1">
+</fieldset>
+
+<fieldset>
+  <legend>本地测试图片（没有真 ESP32 时用，循环替代 /capture）</legend>
+  <input type="file" id="mockFiles" accept="image/*" multiple>
+</fieldset>
+
+<button id="toggleBtn">开始</button>
+<button id="judgeBtn">按键判定</button>
+
+<div id="stableResult" class="stable nobody">无近距离人员</div>
+<div id="windowInfo">窗口: []</div>
+<canvas id="preview"></canvas>
+<div id="log"></div>
+
+<script src="./vendor/ort.wasm.min.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
