@@ -37,8 +37,13 @@ function esc(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// 证书本身只画 ibis + 正式文案 + 日期，不含任何联系方式——联系方式作为纯文本放在网页上，
-// 不进图片（用户明确要求两者分开）。date 是调用方算好传进来的字符串，这里不处理时区。
+// 联系方式——现在证书是扫二维码直接下载到对方手机的，网页这边没有"图片下方"这个展示位了，
+// 干脆直接写死画进证书图片里，简单不容易出错（用户的真实信息，不走配置）。
+const CONTACT_LINE1 = 'Love this project? Check me out on LinkedIn!';
+const CONTACT_LINE2 = 'linkedin.com/in/xinyue-feng-75117b81';
+const CONTACT_LINE3 = 'Xinyue (Tim) Feng · f.xinyue098@gmail.com';
+
+// 证书画 ibis + 正式文案 + 日期 + 联系方式。date 是调用方算好传进来的字符串，这里不处理时区。
 function buildCertificateSVG({ type, counter, date }) {
   const copy = COPY[type] || COPY.non_grad;
   const line1 = esc(copy.line1(counter));
@@ -79,6 +84,12 @@ function buildCertificateSVG({ type, counter, date }) {
   <g transform="translate(80, 565) scale(1.3)">
     ${ibisSVG()}
   </g>
+
+  <!-- 联系方式 -->
+  <line x1="360" y1="800" x2="${W - 120}" y2="800" stroke="#b8933f" stroke-width="1"/>
+  <text x="${W / 2}" y="838" text-anchor="middle" font-family="Playfair Display" font-size="24" fill="#2f2a22">${esc(CONTACT_LINE1)}</text>
+  <text x="${W / 2}" y="870" text-anchor="middle" font-family="Playfair Display" font-size="22" fill="#4a4330">${esc(CONTACT_LINE2)}</text>
+  <text x="${W / 2}" y="900" text-anchor="middle" font-family="Playfair Display" font-size="20" fill="#4a4330">${esc(CONTACT_LINE3)}</text>
 </svg>`;
 }
 

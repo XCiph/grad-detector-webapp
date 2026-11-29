@@ -132,13 +132,22 @@
   }
   .toast.show { opacity: 0.9; }
 
-  .contact-footer {
-    margin-top: 24px;
-    font-size: 12px;
-    line-height: 1.7;
-    opacity: 0.65;
+  .accuracy-actions {
+    margin-top: 14px;
   }
-  .contact-footer a { color: inherit; }
+  .accuracy-btn {
+    font-size: 15px;
+    font-weight: 700;
+    padding: 12px 20px;
+    border-radius: 14px;
+    border: none;
+    cursor: pointer;
+    color: #fff;
+  }
+  .accuracy-btn.right { background: rgba(46, 204, 113, 0.85); }
+  .accuracy-btn.wrong { background: rgba(231, 76, 60, 0.85); }
+  .accuracy-btn:active { transform: scale(0.96); }
+  .accuracy-btn:disabled { opacity: 0.5; cursor: default; transform: none; }
 
   /* ---------- gear / settings ---------- */
   .gear-btn {
@@ -339,11 +348,10 @@
     <button id="certificateBtn">📜 Certificate</button>
   </div>
   <div id="certToast" class="toast"></div>
-  <p class="contact-footer">
-    Love this project? Check me out on LinkedIn!<br>
-    <a href="https://www.linkedin.com/in/xinyue-feng-75117b81/" target="_blank" rel="noopener">linkedin.com/in/xinyue-feng-75117b81</a><br>
-    Xinyue (Tim) Feng &middot; f.xinyue098@gmail.com
-  </p>
+  <div class="actions accuracy-actions">
+    <button id="markRightBtn" class="accuracy-btn right">✅ Right</button>
+    <button id="markWrongBtn" class="accuracy-btn wrong">❌ Wrong</button>
+  </div>
 </div>
 
 <section id="debugSection" class="hidden">

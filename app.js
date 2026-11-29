@@ -455,6 +455,8 @@ function lockInResult(finalState) {
   document.getElementById('resultEmoji').textContent = c.emoji;
   document.getElementById('resultTitle').textContent = c.title;
   document.getElementById('resultMessage').textContent = c.message;
+  document.getElementById('markRightBtn').disabled = false;
+  document.getElementById('markWrongBtn').disabled = false;
   showScreen(SCREEN.RESULT);
 }
 
@@ -561,28 +563,49 @@ function showToast(message, durationMs = 2500) {
   showToast._t = setTimeout(() => toast.classList.remove('show'), durationMs);
 }
 
-// 点 Certificate：去 CERT_API_BASE 生成一张证书图片并触发下载。
-async function downloadCertificate() {
+// 证书不再由操作员的手机下载——点 Certificate 之后让 ESP32 屏幕显示一个二维码，
+// 本人自己拿手机扫，直接从 CERT_API_BASE 下载到自己手机上（联系方式已经画进证书图片里了，
+// 网页这边不用再管）。短链接是为了二维码在小屏幕上能画得够大，手机摄像头扫得动。
+const CERT_SHORT_PATH = { grad: '/c/g', non_grad: '/c/n' };
+
+async function showCertificateQR() {
   if (!state.finalResult) return;
   const btn = document.getElementById('certificateBtn');
   const original = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '⏳ Generating...';
+  btn.textContent = '⏳ Sending...';
   try {
-    const res = await fetch(`${CERT_API_BASE}/api/certificate?result=${state.finalResult}`);
+    const url = `${CERT_API_BASE}${CERT_SHORT_PATH[state.finalResult]}`;
+    const res = await fetch(`${CONFIG.esp32Base}/certqr?url=${encodeURIComponent(url)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'grad-certificate.png';
-    a.click();
-    URL.revokeObjectURL(a.href);
+    showToast('Shown on screen — ask them to scan it! 📱');
   } catch (e) {
-    log(`Certificate failed: ${e.message}`);
-    showToast('Could not generate certificate 😢');
+    log(`Failed to show certificate QR: ${e.message}`);
+    showToast('Could not show QR on screen 😢');
   } finally {
     btn.disabled = false;
     btn.textContent = original;
+  }
+}
+
+// ---------- 现场测试用：记录这次判断是对是错，grad/non_grad 分开按天计数 ----------
+
+async function markAccuracy(verdict) {
+  if (!state.finalResult) return;
+  const rightBtn = document.getElementById('markRightBtn');
+  const wrongBtn = document.getElementById('markWrongBtn');
+  rightBtn.disabled = true;
+  wrongBtn.disabled = true;
+  try {
+    const res = await fetch(`${CERT_API_BASE}/api/accuracy?type=${state.finalResult}&verdict=${verdict}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    showToast(`Recorded! ${data.type} ${data.verdict}: ${data.count}`);
+  } catch (e) {
+    log(`Failed to record accuracy: ${e.message}`);
+    showToast('Could not record 😢');
+    rightBtn.disabled = false;
+    wrongBtn.disabled = false;
   }
 }
 
@@ -638,7 +661,9 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('startBtn').addEventListener('click', startDetection);
   document.getElementById('tryAgainBtn').addEventListener('click', startDetection);
 
-  document.getElementById('certificateBtn').addEventListener('click', downloadCertificate);
+  document.getElementById('certificateBtn').addEventListener('click', showCertificateQR);
+  document.getElementById('markRightBtn').addEventListener('click', () => markAccuracy('correct'));
+  document.getElementById('markWrongBtn').addEventListener('click', () => markAccuracy('wrong'));
 
   document.getElementById('certAdminToken').value = localStorage.getItem('certAdminToken') || '';
   document.getElementById('certAdminToken').addEventListener('change', (e) => {

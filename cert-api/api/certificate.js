@@ -2,16 +2,7 @@
 // 只暴露标准 TCP 协议的 REDIS_URL，走 node-redis 连接，见 ./_lib/redis.js。
 const { getRedis } = require('./_lib/redis');
 const { renderCertificatePNG } = require('./_lib/certificate');
-
-// 悉尼时区的日期，不管 Vercel 的服务器实际跑在哪个地区。
-function sydneyDateString() {
-  return new Intl.DateTimeFormat('en-AU', {
-    timeZone: 'Australia/Sydney',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date());
-}
+const { sydneyDateString } = require('./_lib/date');
 
 module.exports = async (req, res) => {
   // ESP32 页面和这个 API 不同源，没有这个头浏览器会拒绝读取返回的图片。
