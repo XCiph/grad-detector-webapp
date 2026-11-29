@@ -6,7 +6,7 @@ const CONFIG = {
   // 跨源会撞上 HTTPS 页面访问 HTTP 接口的混合内容拦截（iOS Safari 尤其严格，加 CORS 头也没用，
   // 混合内容拦截在 CORS 检查之前就把请求挡掉了）。这个输入框留着只是方便你本地开发时测试。
   esp32Base: localStorage.getItem('esp32Base') || window.location.origin,
-  captureIntervalMs: 800,     // 多久拉一帧
+  captureIntervalMs: 200,     // 多久拉一帧，目标 5fps（实际能到多少取决于手机跑三个模型的速度，见下面 tick() 里的计时日志）
   windowSize: 5,              // 滑动窗口帧数
   minQualifyingFrames: 3,     // 窗口里至少要有几帧"有合格的人"才给出 grad/non_grad，否则算"无近距离人员"
   minBoxHeightFrac: 0.40,     // 人体框高 / 画面高，至少要达到这个比例才算"近距离"
@@ -525,7 +525,15 @@ function startLoop() {
   state.running = true;
   const tick = async () => {
     if (!state.running) return;
+    const t0 = performance.now();
     await processOneFrame();
+    if (state.debugMode) {
+      // 实际跑一帧（抓图+检测+分类）花的时间，加上 captureIntervalMs 才是真实帧间隔——
+      // 手机跑模型比 captureIntervalMs 慢的话，调小 captureIntervalMs 也到不了对应的 fps，
+      // 这个日志能看出真实瓶颈在哪，不用瞎猜。
+      const ms = performance.now() - t0;
+      log(`Frame: ${ms.toFixed(0)}ms processing, ~${(1000 / (ms + CONFIG.captureIntervalMs)).toFixed(1)} fps actual`);
+    }
     // lockInResult() 可能在 processOneFrame 里调用了 stopLoop()，这里要再检查一次，
     // 不然会排一个没人要的 setTimeout，等 Try Again 重新开始后变成一个多余的野循环。
     if (state.running) {
