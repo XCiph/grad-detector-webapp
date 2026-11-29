@@ -28,10 +28,11 @@ const CERT_API_BASE = 'https://filledfortress.top';
 // 用 raw.githubusercontent.com，不用 jsDelivr——实测过 jsDelivr 的 GitHub CDN 有「整个仓库打包
 // 不能超过 50MB」的限制，这个项目模型+运行时加起来快 70MB 会直接被拒绝（403），raw 没有这个限制。
 // 每次发布新模型/运行时：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
-const ASSET_TAG = 'v1.2.0';
+const ASSET_TAG = 'v1.3.0';
 const ASSET_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${ASSET_TAG}`;
 const MODEL_BASE_URL = `${ASSET_BASE_URL}/models`;
 const VENDOR_BASE_URL = `${ASSET_BASE_URL}/vendor`;
+const AUDIO_BASE_URL = `${ASSET_BASE_URL}/audio`;
 
 // 把文本包成一个带正确 MIME 类型的 blob: URL，再当 <script src> / import() 用。
 // 为什么要绕这一圈：raw.githubusercontent.com 给所有 .js/.mjs 文件返回的 Content-Type
@@ -67,6 +68,8 @@ const state = {
   screen: 'start',            // 'start' | 'watching' | 'result'
   finalResult: null,          // 锁定结果后是 'grad' 或 'non_grad'，用来给 body 上背景色
   certToken: null,            // 这次结果的一次性 token，防止证书链接被重复打开导致计数器多算
+  audioCtx: null,              // iOS Safari 必须在用户手势里创建/解锁，见 unlockAudio()
+  sounds: { grad: null, non_grad: null }, // 解码好的 AudioBuffer
 };
 
 function log(msg) {
@@ -189,6 +192,49 @@ async function loadModels() {
   state.sessions = { person, hat, gown };
   state.modelsReady = true;
   log('Models loaded');
+}
+
+// ---------- 音效加载 ----------
+// 解码本身不需要用户手势，只有"真的发声"才需要——所以跟模型一起并行加载，
+// AudioContext 在 DOMContentLoaded 里就建好了（见下面），这里直接拿来解码。
+// 加载失败不影响检测功能，没声音就没声音，不耽误正常使用。
+async function loadSounds() {
+  if (!state.audioCtx) return;
+  try {
+    const [gradBuf, nonGradBuf] = await Promise.all([
+      loadAssetBytes(`${AUDIO_BASE_URL}/grad.wav`),
+      loadAssetBytes(`${AUDIO_BASE_URL}/non_grad.wav`),
+    ]);
+    [state.sounds.grad, state.sounds.non_grad] = await Promise.all([
+      state.audioCtx.decodeAudioData(gradBuf.slice(0)),
+      state.audioCtx.decodeAudioData(nonGradBuf.slice(0)),
+    ]);
+    log('Sounds loaded');
+  } catch (e) {
+    log(`Sound loading failed: ${e.message}`);
+  }
+}
+
+// iOS Safari 不让网页未经用户交互就放声音——必须在真实的点击事件里同步调用
+// resume()/播放一段静音，之后才能在别处（比如检测循环判定出结果时）正常异步发声。
+// Start / Try Again 按钮本身就是真实点击，顺手在这里解锁。
+function unlockAudio() {
+  if (!state.audioCtx) return;
+  state.audioCtx.resume().catch(() => {});
+  const buf = state.audioCtx.createBuffer(1, 1, 22050);
+  const src = state.audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(state.audioCtx.destination);
+  src.start(0);
+}
+
+function playSound(type) {
+  const buffer = state.sounds[type];
+  if (!state.audioCtx || !buffer) return;
+  const src = state.audioCtx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(state.audioCtx.destination);
+  src.start(0);
 }
 
 // ---------- 图像预处理工具 ----------
@@ -462,6 +508,7 @@ function lockInResult(finalState) {
   document.getElementById('markRightBtn').disabled = false;
   document.getElementById('markWrongBtn').disabled = false;
   showScreen(SCREEN.RESULT);
+  playSound(finalState);
 }
 
 // 每帧算出来的稳定结果，变了才发给 ESP32（不用按键，自动同步）；
@@ -558,6 +605,7 @@ function applyDebugMode(enabled) {
 
 // 点 Start 或 Try Again：清空上一轮的窗口/已发标签，切到 watching 画面，告诉 ESP32 "watching"，开始轮询。
 function startDetection() {
+  unlockAudio(); // 必须在点击事件的同步部分里调用，iOS Safari 才认这是"用户交互"
   state.windowBuf = [];
   state.lastSentLabel = null;
   state.finalResult = null;
@@ -649,6 +697,11 @@ async function callCertAdmin(body) {
 // ---------- 初始化 ----------
 
 window.addEventListener('DOMContentLoaded', async () => {
+  // 创建 AudioContext 不需要用户手势，只有真正发声才需要——先建好，之后 loadSounds()
+  // 直接用它解码；Start 按钮点击时再 unlockAudio() 真正解锁播放权限。
+  const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+  if (AudioCtxClass) state.audioCtx = new AudioCtxClass();
+
   document.getElementById('esp32Base').value = CONFIG.esp32Base;
   document.getElementById('esp32Base').addEventListener('change', (e) => {
     CONFIG.esp32Base = e.target.value;
@@ -698,6 +751,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // 页面加载成功说明手机已经连上了，ESP32 从二维码切到 "THIS BIN CHICKEN..." 画面，但还没开始检测。
   sendLabel('ready');
+
+  loadSounds(); // 不 await——没声音不耽误检测功能，失败了只是 log 一下
 
   try {
     await loadModels();
