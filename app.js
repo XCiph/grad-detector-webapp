@@ -23,14 +23,22 @@ const CONFIG = {
 // 用 raw.githubusercontent.com，不用 jsDelivr——实测过 jsDelivr 的 GitHub CDN 有「整个仓库打包
 // 不能超过 50MB」的限制，这个项目模型+运行时加起来快 70MB 会直接被拒绝（403），raw 没有这个限制。
 // 每次发布新模型/运行时：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
-const ASSET_TAG = 'v1.1.0';
+const ASSET_TAG = 'v1.2.0';
 const ASSET_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${ASSET_TAG}`;
 const MODEL_BASE_URL = `${ASSET_BASE_URL}/models`;
 const VENDOR_BASE_URL = `${ASSET_BASE_URL}/vendor`;
 
-// onnxruntime-web 的 ort.wasm.min.js 会按自己这个 <script> 标签的 src 去同目录找 .wasm/.mjs
-// companion 文件——所以用动态插入 <script> 的方式加载（而不是写死在 index.html 里），能保证
-// vendor 的版本号和上面的 ASSET_TAG 保持一致，不用在两个文件里分别维护。
+// 把文本包成一个带正确 MIME 类型的 blob: URL，再当 <script src> / import() 用。
+// 为什么要绕这一圈：raw.githubusercontent.com 给所有 .js/.mjs 文件返回的 Content-Type
+// 都是 text/plain，还带 X-Content-Type-Options: nosniff——实测过，浏览器会因为这个直接
+// 拒绝执行（Chrome 报 net::ERR_BLOCKED_BY_ORB，import() 同理会被当成"不是合法的模块脚本"
+// 拒绝），不管文件内容本身对不对。plain fetch() 读字节不受这个限制（只有"当成脚本/模块
+// 执行"才会被挡），所以用 fetch 把内容原样拿到手，自己用 Blob 声明一个正确的 MIME 类型，
+// 这样 blob: URL 的类型是我们自己定的，不依赖远程服务器怎么标。
+function textToBlobURL(text, mimeType) {
+  return URL.createObjectURL(new Blob([text], { type: mimeType }));
+}
+
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
@@ -70,7 +78,6 @@ function log(msg) {
 
 const MODEL_CACHE_DB = 'grad-detector-cache';
 const MODEL_CACHE_STORE = 'models';
-const MODEL_CACHE_VERSION = 'v1'; // 换了模型文件就改这个版本号，旧缓存自然失效，不用手动清
 
 function openCacheDB() {
   return new Promise((resolve, reject) => {
@@ -101,9 +108,10 @@ async function idbSet(key, value) {
   });
 }
 
-// 下载一个模型文件的字节内容，优先用 IndexedDB 里缓存的版本，没有的话从 ESP32 下载并存起来。
-async function loadModelBytes(url) {
-  const key = `${MODEL_CACHE_VERSION}:${url}`;
+// 下载一个文件的字节内容，优先用 IndexedDB 里缓存的版本，没有的话下载并存起来。
+// 缓存 key 带 ASSET_TAG：换了 tag 之后 URL 自然不同，旧缓存不会被误用，也不用手动清理。
+async function loadAssetBytes(url) {
+  const key = `${ASSET_TAG}:${url}`;
   try {
     const cached = await idbGet(key);
     if (cached) {
@@ -114,7 +122,7 @@ async function loadModelBytes(url) {
     console.warn('读取 IndexedDB 缓存失败，改为直接下载：', e);
   }
 
-  log(`${url} 本地没有缓存，从 ESP32 下载中…`);
+  log(`${url} 本地没有缓存，下载中…`);
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`下载 ${url} 失败: ${res.status}`);
   const buf = await res.arrayBuffer();
@@ -126,23 +134,44 @@ async function loadModelBytes(url) {
   return buf;
 }
 
+// ---------- onnxruntime-web 运行时加载 ----------
+
+async function loadOrtRuntime() {
+  log('加载 onnxruntime-web 运行时…');
+  const [jsBuf, mjsBuf, wasmBuf] = await Promise.all([
+    loadAssetBytes(`${VENDOR_BASE_URL}/ort.wasm.min.js`),
+    loadAssetBytes(`${VENDOR_BASE_URL}/ort-wasm-simd-threaded.mjs`),
+    loadAssetBytes(`${VENDOR_BASE_URL}/ort-wasm-simd-threaded.wasm`),
+  ]);
+
+  const decoder = new TextDecoder();
+  // 顶层脚本：执行后全局多出 `ort` 对象。
+  await loadScript(textToBlobURL(decoder.decode(jsBuf), 'text/javascript'));
+  // .mjs companion 也要走 blob: URL——numThreads=1 时 onnxruntime-web 自己不会帮这个文件
+  // 做 blob 转换（它只在多线程模式下才会这样做），直接把远程 URL 交给它 import() 一样会被挡。
+  const mjsBlobUrl = textToBlobURL(decoder.decode(mjsBuf), 'text/javascript');
+  ort.env.wasm.wasmPaths = { mjs: mjsBlobUrl };
+  // .wasm 本体直接给字节（wasmBinary），完全跳过"按 URL 去 fetch 这个文件"这一步，
+  // 二进制数据本来就不受刚才那个"当脚本执行"的限制，但干脆不用再找路径最省心。
+  ort.env.wasm.wasmBinary = new Uint8Array(wasmBuf);
+  ort.env.wasm.numThreads = 1; // 单线程，不依赖 SharedArrayBuffer / 跨源隔离响应头
+}
+
 // ---------- 模型加载 ----------
 
 async function loadModels() {
-  // 不手动设置 wasmPaths——ort.wasm.min.js 默认按自己的 <script src> 位置去找同目录下的
-  // .wasm/.mjs 文件，手动指定反而会和它自带的路径拼接出重复的 vendor/vendor/ 路径。
-  ort.env.wasm.numThreads = 1; // 单线程，不依赖 SharedArrayBuffer / 跨源隔离响应头，普通静态服务器就能跑
-
   if (navigator.storage?.persist) {
     navigator.storage.persist().catch(() => {}); // 尽量申请持久化存储，减少缓存被系统清掉的概率
   }
 
+  await loadOrtRuntime();
+
   log('加载模型中…');
   const opts = { executionProviders: ['wasm'] };
   const [personBuf, hatBuf, gownBuf] = await Promise.all([
-    loadModelBytes(`${MODEL_BASE_URL}/person.onnx`),
-    loadModelBytes(`${MODEL_BASE_URL}/has_hat.onnx`),
-    loadModelBytes(`${MODEL_BASE_URL}/has_gown.onnx`),
+    loadAssetBytes(`${MODEL_BASE_URL}/person.onnx`),
+    loadAssetBytes(`${MODEL_BASE_URL}/has_hat.onnx`),
+    loadAssetBytes(`${MODEL_BASE_URL}/has_gown.onnx`),
   ]);
   const [person, hat, gown] = await Promise.all([
     ort.InferenceSession.create(new Uint8Array(personBuf), opts),
@@ -499,8 +528,6 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
-    log('加载 onnxruntime-web 运行时…');
-    await loadScript(`${VENDOR_BASE_URL}/ort.wasm.min.js`);
     await loadModels();
   } catch (e) {
     log(`模型加载失败：${e.message}`);
