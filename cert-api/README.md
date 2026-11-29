@@ -18,22 +18,25 @@ Vercel 会自动识别仓库根目录下的 `api/*.js` 作为 Serverless Functio
 
 ```json
 "sharp": "^0.33.0",
-"@upstash/redis": "^1.34.0"
+"redis": "^4.7.0"
 ```
 
 （版本号写新一点的就行，不用非得跟这个一致）
 
-## 第二步：加一个 Upstash Redis 数据库（用来存计数器）
+## 第二步：加一个 Redis 数据库（用来存计数器）
 
 Serverless Function 每次调用都是全新的，本地变量/文件存不住计数器，得找个外部存储。
-Vercel 原生的 "KV" 产品已经下线了（Storage 页面现在看不到），现在走 **Marketplace 的 Upstash 集成**（背后还是 Redis，免费额度对这种低流量项目绰绰有余）：
+
+Vercel 原生的 "KV" 产品已经下线了，Storage 页面的 Marketplace 里有好几个数据库选项——注意区分 **"Upstash"**（HTTP REST API，有免费额度但在 Marketplace 流程里容易被导向付费的 HA 套餐）和 **"Redis"**（官方 Redis，标准 TCP 协议，免费版给 30MB + 30 个连接）。这个项目用的是后者（**"Redis — Official Redis for Vercel"**）：
 
 1. Vercel Dashboard → 你的项目 → **Storage** 标签
-2. **Marketplace Database Providers** 里选 **Upstash**
-3. 选 **Redis**（不是 Vector / Queue / Search），创建一个数据库
+2. **Marketplace Database Providers** 里选 **Redis**
+3. Storage Type 选 **RAM only**，High Availability 选 **None**（这样才会出现免费的 30MB 档）
 4. 创建完之后 **Connect to Project**，选这个项目
 
-连好之后 Vercel 会自动注入 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` 这两个环境变量，`@upstash/redis` 的 `Redis.fromEnv()` 默认就读这两个，不用手填。
+连好之后 Vercel 会自动往项目里注入一个 `REDIS_URL` 环境变量（标准 `redis://...` 连接串），`api/_lib/redis.js` 里直接读这个变量来连接，不用手填。
+
+> 如果你之前已经手动加过 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`，这两个现在用不上了，删不删都行，代码不会读它们。
 
 ## 第三步：设置环境变量
 
@@ -55,7 +58,7 @@ Vercel Dashboard → 项目 → **Settings → Environment Variables**，加上�
 https://filledfortress.top/api/certificate?result=grad
 ```
 
-应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 Upstash 没连上或者 sharp 在 Vercel 的 Linux 环境下没装对 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
+应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 Redis 没连上（检查 `REDIS_URL` 是不是真的注入了、连接数有没有超）或者 sharp 在 Vercel 的 Linux 环境下没装对 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
 
 ## 关于计数器
 
