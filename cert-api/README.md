@@ -17,11 +17,11 @@ Vercel 会自动识别仓库根目录下的 `api/*.js` 作为 Serverless Functio
 然后在仓库根目录的 `package.json` 的 `dependencies` 里加上这两行：
 
 ```json
-"sharp": "^0.33.0",
+"@resvg/resvg-js": "^2.6.2",
 "redis": "^4.7.0"
 ```
 
-（版本号写新一点的就行，不用非得跟这个一致）
+（版本号写新一点的就行，不用非得跟这个一致。注意不是 `sharp`——见下面"证书怎么画出来的"）
 
 ## 第二步：加一个 Redis 数据库（用来存计数器）
 
@@ -58,7 +58,7 @@ Vercel Dashboard → 项目 → **Settings → Environment Variables**，加上�
 https://filledfortress.top/api/certificate?result=grad
 ```
 
-应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 Redis 没连上（检查 `REDIS_URL` 是不是真的注入了、连接数有没有超）或者 sharp 在 Vercel 的 Linux 环境下没装对 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
+应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 Redis 没连上（检查 `REDIS_URL` 是不是真的注入了、连接数有没有超）或者 `@resvg/resvg-js` 在 Vercel 的 Linux 环境下没装对原生二进制 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
 
 ## 关于计数器
 
@@ -69,6 +69,15 @@ https://filledfortress.top/api/certificate?result=grad
 ## 证书上的日期
 
 用 `Intl.DateTimeFormat` 按 `Australia/Sydney` 时区算的，不受 Vercel 服务器实际在哪个地区部署的影响。
+
+## 证书怎么画出来的（为什么不是 sharp）
+
+证书是一张 SVG 拼出来的（边框 + 文字 + ibis 矢量图），再转成 PNG。中间踩了两个坑，最后换成了 `@resvg/resvg-js`：
+
+1. 一开始用 `sharp`（内部走 librsvg）+ `<text>` + 内嵌 `@font-face` 字体——本地 Windows 上渲染完全正常，但部署到 Vercel 的 Linux 环境后文字整个消失，边框和 ibis 都还在（就是你一开始测出来的那个问题）。
+2. 改成手动把文字转成矢量路径（用 `opentype.js` 解析字体 + 逐字符取轮廓）绕开字体加载问题，结果这个字体文件本身的内部数据有 `opentype.js` 处理不了的部分，渲染到一半文字就断了，或者个别字母（比如 "d"）直接画丢。
+
+最后换成 `@resvg/resvg-js`（Rust 写的 SVG 渲染器，专门为 Node.js 场景做了预编译的二进制），直接把字体文件路径交给它，`<text>` 怎么写就怎么渲染，连字（"fi" 连写）、斜体都是对的，两个坑都躲开了。`sharp` 这个依赖现在用不上了，没加也没关系。
 
 ## 还没做的部分 / 你可能要自己调整的地方
 

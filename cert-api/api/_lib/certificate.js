@@ -1,9 +1,15 @@
-const fs = require('fs');
 const path = require('path');
-const sharp = require('sharp');
+const { Resvg } = require('@resvg/resvg-js');
 const { ibisSVG } = require('./ibis');
 
-const FONT_B64 = fs.readFileSync(path.join(__dirname, 'fonts', 'PlayfairDisplay.ttf')).toString('base64');
+// 走 resvg（Rust 写的 SVG 渲染器）而不是 sharp 自带的那套——踩过两个坑才换过来的：
+// 1) <text>+@font-face data URI 在 Vercel 的 Linux 环境下 librsvg 不认，文字直接消失；
+// 2) 改成手动把文字转矢量路径（opentype.js）之后，这个字体文件的 GSUB 表有 opentype.js
+//    不支持的 lookup，轻则崩溃重则把后半句文字/个别字母渲染没了（比如 "d" "Bird" 这种）。
+// resvg 自带成熟的文字排版（rustybuzz），直接把字体文件路径交给它，用回最简单的
+// <text> 元素就行，这两个坑都不在了。
+const FONT_REGULAR = path.join(__dirname, 'fonts', 'PlayfairDisplay.ttf');
+const FONT_ITALIC = path.join(__dirname, 'fonts', 'PlayfairDisplay-Italic.ttf');
 
 const W = 1400;
 const H = 1000;
@@ -26,7 +32,7 @@ const COPY = {
   },
 };
 
-// XML 转义，文案/联系方式里理论上不会有特殊字符，但保险起见还是处理一下。
+// XML 转义，文案里理论上不会有特殊字符，但保险起见还是处理一下。
 function esc(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -42,13 +48,6 @@ function buildCertificateSVG({ type, counter, date }) {
   return `
 <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <style>
-      @font-face {
-        font-family: 'Certificate Serif';
-        src: url(data:font/ttf;base64,${FONT_B64}) format('truetype');
-      }
-      .serif { font-family: 'Certificate Serif', 'Times New Roman', serif; }
-    </style>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#fdf6e8"/>
       <stop offset="1" stop-color="#f8edd8"/>
@@ -62,19 +61,19 @@ function buildCertificateSVG({ type, counter, date }) {
   <rect x="46" y="46" width="${W - 92}" height="${H - 92}" fill="none" stroke="#b8933f" stroke-width="1.5"/>
 
   <!-- 标题 -->
-  <text x="${W / 2}" y="150" text-anchor="middle" class="serif"
+  <text x="${W / 2}" y="150" text-anchor="middle" font-family="Playfair Display"
         font-size="40" letter-spacing="10" fill="#2f2a22">CERTIFICATE OF GRADUATION STATUS</text>
   <path d="M ${W / 2 - 240} 182 h 200 M ${W / 2 + 40} 182 h 200" stroke="#b8933f" stroke-width="2"/>
   <path d="M ${W / 2 - 28} 182 l 14 -10 l 14 10 l -14 10 Z" fill="#b8933f"/>
 
   <!-- 正文 -->
-  <text x="${W / 2}" y="420" text-anchor="middle" class="serif" font-size="58" fill="#1f1b14">${line1}</text>
-  <text x="${W / 2}" y="482" text-anchor="middle" class="serif" font-style="italic" font-size="34" fill="#4a4330">${line2}</text>
-  <text x="${W / 2}" y="534" text-anchor="middle" class="serif" font-size="24" fill="#8a7d5c">${dateLine}</text>
+  <text x="${W / 2}" y="420" text-anchor="middle" font-family="Playfair Display" font-size="58" fill="#1f1b14">${line1}</text>
+  <text x="${W / 2}" y="482" text-anchor="middle" font-family="Playfair Display" font-style="italic" font-size="34" fill="#4a4330">${line2}</text>
+  <text x="${W / 2}" y="534" text-anchor="middle" font-family="Playfair Display" font-size="24" fill="#8a7d5c">${dateLine}</text>
 
   <!-- 签名 -->
   <line x1="${W - 420}" y1="620" x2="${W - 120}" y2="620" stroke="#2f2a22" stroke-width="1"/>
-  <text x="${W - 120}" y="652" text-anchor="end" class="serif" font-size="30" fill="#2f2a22">&#8212; UNSW Bin Bird</text>
+  <text x="${W - 120}" y="652" text-anchor="end" font-family="Playfair Display" font-size="30" fill="#2f2a22">&#8212; UNSW Bin Bird</text>
 
   <!-- 吉祥物，放左下角压着边框，像个盖章 -->
   <g transform="translate(80, 565) scale(1.3)">
@@ -85,7 +84,14 @@ function buildCertificateSVG({ type, counter, date }) {
 
 async function renderCertificatePNG(opts) {
   const svg = buildCertificateSVG(opts);
-  return sharp(Buffer.from(svg)).png().toBuffer();
+  const resvg = new Resvg(svg, {
+    font: {
+      fontFiles: [FONT_REGULAR, FONT_ITALIC],
+      loadSystemFonts: false,
+      defaultFontFamily: 'Playfair Display',
+    },
+  });
+  return resvg.render().asPng();
 }
 
 module.exports = { buildCertificateSVG, renderCertificatePNG, ordinal };
