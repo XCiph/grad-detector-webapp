@@ -28,7 +28,7 @@ const CERT_API_BASE = 'https://filledfortress.top';
 // 用 raw.githubusercontent.com，不用 jsDelivr——实测过 jsDelivr 的 GitHub CDN 有「整个仓库打包
 // 不能超过 50MB」的限制，这个项目模型+运行时加起来快 70MB 会直接被拒绝（403），raw 没有这个限制。
 // 每次发布新模型/运行时：提交 + 打一个新 tag，把下面这个版本号改过来，旧版本不受影响。
-const ASSET_TAG = 'v1.3.1';
+const ASSET_TAG = 'v1.3.2';
 const ASSET_BASE_URL = `https://raw.githubusercontent.com/XCiph/grad-detector-webapp/${ASSET_TAG}`;
 const MODEL_BASE_URL = `${ASSET_BASE_URL}/models`;
 const VENDOR_BASE_URL = `${ASSET_BASE_URL}/vendor`;
