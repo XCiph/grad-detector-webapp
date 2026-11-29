@@ -66,6 +66,7 @@ const state = {
   lastSentLabel: null,        // 上一次发给 ESP32 的 label，变了才发，不用按键触发
   screen: 'start',            // 'start' | 'watching' | 'result'
   finalResult: null,          // 锁定结果后是 'grad' 或 'non_grad'，用来给 body 上背景色
+  certToken: null,            // 这次结果的一次性 token，防止证书链接被重复打开导致计数器多算
 };
 
 function log(msg) {
@@ -451,6 +452,9 @@ async function sendLabel(label) {
 function lockInResult(finalState) {
   stopLoop();
   state.finalResult = finalState;
+  // 每次新的判定结果生成一个新 token；同一个结果不管点几次 Certificate 都用这个 token，
+  // 证书接口那边认出是同一个 token 就不会重复 +1（见 cert-api 的 token 去重逻辑）。
+  state.certToken = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const c = RESULT_CONTENT[finalState];
   document.getElementById('resultEmoji').textContent = c.emoji;
   document.getElementById('resultTitle').textContent = c.title;
@@ -575,7 +579,7 @@ async function showCertificateQR() {
   btn.disabled = true;
   btn.textContent = '⏳ Sending...';
   try {
-    const url = `${CERT_API_BASE}${CERT_SHORT_PATH[state.finalResult]}`;
+    const url = `${CERT_API_BASE}${CERT_SHORT_PATH[state.finalResult]}?t=${state.certToken}`;
     const res = await fetch(`${CONFIG.esp32Base}/certqr?url=${encodeURIComponent(url)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     showToast('Shown on screen — ask them to scan it! 📱');

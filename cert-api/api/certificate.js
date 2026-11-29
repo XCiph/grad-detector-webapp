@@ -13,19 +13,40 @@ module.exports = async (req, res) => {
   }
 
   const type = req.query.result === 'grad' ? 'grad' : 'non_grad';
+  const token = req.query.token;
 
   let counter;
+  let date;
   try {
-    // grad 和 non_grad 分开计数，各自独立累加。
     const redis = await getRedis();
-    counter = await redis.incr(`cert_counter_${type}`);
+
+    // 有 token 的话（正常走网页 Certificate 按钮 -> 二维码这条路都会带）：
+    // 第一次见到这个 token 才真的 +1，之后不管是本人手滑刷新、还是操作员自己点开看一眼，
+    // 重复打开同一个链接都只会拿到当初生成的那个号，不会重复计数。
+    // date 也一起存起来，避免 token 在接近午夜生成、重新打开时跨天导致日期对不上。
+    if (token) {
+      const cached = await redis.get(`cert_token:${token}`);
+      if (cached) {
+        [counter, date] = cached.split('|');
+        counter = parseInt(counter, 10);
+      } else {
+        date = sydneyDateString();
+        counter = await redis.incr(`cert_counter_${type}`);
+        // 一天过期就够了，token 只是防止同一次点击被重复计数，不需要长期占着存储。
+        await redis.set(`cert_token:${token}`, `${counter}|${date}`, { EX: 60 * 60 * 24 });
+      }
+    } else {
+      // 没带 token（比如直接手动访问这个接口测试）——没法去重，照旧每次都 +1。
+      date = sydneyDateString();
+      counter = await redis.incr(`cert_counter_${type}`);
+    }
   } catch (e) {
     res.status(500).send('Counter store unavailable: ' + e.message);
     return;
   }
 
   try {
-    const png = await renderCertificatePNG({ type, counter, date: sydneyDateString() });
+    const png = await renderCertificatePNG({ type, counter, date });
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Content-Disposition', `attachment; filename="grad-certificate-${type}-${counter}.png"`);
     res.status(200).send(png);
