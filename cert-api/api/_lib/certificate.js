@@ -33,11 +33,11 @@ function ordinal(n) {
 const COPY = {
   grad: {
     line1: (n) => `You are the ${ordinal(n)} certified grad today!`,
-    line2: 'Happy graduation.',
+    line2: 'Happy graduation!! Squawk!',
   },
   non_grad: {
     line1: (n) => `You are the ${ordinal(n)} certified non-grad today!`,
-    line2: 'Wish you and your grad mate have a great day.',
+    line2: 'Wish you and your grad mate have a great day!! Squawk!',
   },
 };
 
