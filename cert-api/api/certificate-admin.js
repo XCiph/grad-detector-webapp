@@ -1,4 +1,5 @@
-const { kv } = require('@vercel/kv');
+const { Redis } = require('@upstash/redis');
+const kv = Redis.fromEnv();
 
 // 重置/设置计数器的管理接口，grad 和 non_grad 是分开的两个计数器，每次调用必须指定 type。
 // 需要在 Vercel 项目的环境变量里设 CERT_ADMIN_TOKEN（自己挑一个随机字符串），

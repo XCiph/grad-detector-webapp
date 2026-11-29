@@ -1,4 +1,8 @@
-const { kv } = require('@vercel/kv');
+// Vercel 原生的 "KV" 产品已经下线，现在走 Marketplace 的 Upstash 集成，SDK 也从
+// @vercel/kv 换成了 @upstash/redis。Redis.fromEnv() 默认读 UPSTASH_REDIS_REST_URL /
+// UPSTASH_REDIS_REST_TOKEN 这两个环境变量——连好 Upstash 集成后 Vercel 会自动注入，不用手填。
+const { Redis } = require('@upstash/redis');
+const kv = Redis.fromEnv();
 const { renderCertificatePNG } = require('./_lib/certificate');
 
 // 悉尼时区的日期，不管 Vercel 的服务器实际跑在哪个地区。

@@ -18,20 +18,22 @@ Vercel 会自动识别仓库根目录下的 `api/*.js` 作为 Serverless Functio
 
 ```json
 "sharp": "^0.33.0",
-"@vercel/kv": "^1.0.1"
+"@upstash/redis": "^1.34.0"
 ```
 
 （版本号写新一点的就行，不用非得跟这个一致）
 
-## 第二步：加一个 Vercel KV 数据库（用来存计数器）
+## 第二步：加一个 Upstash Redis 数据库（用来存计数器）
 
-Serverless Function 每次调用都是全新的，本地变量/文件存不住计数器，所以用 Vercel 的 KV（背后是 Upstash Redis）存。免费额度对这种低流量项目绰绰有余。
+Serverless Function 每次调用都是全新的，本地变量/文件存不住计数器，得找个外部存储。
+Vercel 原生的 "KV" 产品已经下线了（Storage 页面现在看不到），现在走 **Marketplace 的 Upstash 集成**（背后还是 Redis，免费额度对这种低流量项目绰绰有余）：
 
-1. 打开 Vercel Dashboard → 你的项目 → **Storage** 标签
-2. **Create Database** → 选 **KV**
-3. 创建完之后点 **Connect to Project**，选你这个项目 → 它会自动把 `KV_REST_API_URL` / `KV_REST_API_TOKEN` 这些环境变量写进项目里，不用你手动填
+1. Vercel Dashboard → 你的项目 → **Storage** 标签
+2. **Marketplace Database Providers** 里选 **Upstash**
+3. 选 **Redis**（不是 Vector / Queue / Search），创建一个数据库
+4. 创建完之后 **Connect to Project**，选这个项目
 
-`@vercel/kv` 的代码默认就读这几个自动注入的环境变量，我这边代码不用改。
+连好之后 Vercel 会自动注入 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` 这两个环境变量，`@upstash/redis` 的 `Redis.fromEnv()` 默认就读这两个，不用手填。
 
 ## 第三步：设置环境变量
 
@@ -53,11 +55,11 @@ Vercel Dashboard → 项目 → **Settings → Environment Variables**，加上�
 https://filledfortress.top/api/certificate?result=grad
 ```
 
-应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 KV 没连上或者 sharp 在 Vercel 的 Linux 环境下没装对 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
+应该直接下载一张 PNG。如果等了很久 / 500 错误，大概率是 Upstash 没连上或者 sharp 在 Vercel 的 Linux 环境下没装对 —— 看 Vercel 的 Function Logs 里具体报什么错，这个我这边本地测不出来，需要你把报错贴给我再一起看。
 
 ## 关于计数器
 
-- grad 和 non-grad **各自独立计数**（KV 里是两个 key：`cert_counter_grad` / `cert_counter_non_grad`）
+- grad 和 non-grad **各自独立计数**（Redis 里是两个 key：`cert_counter_grad` / `cert_counter_non_grad`）
 - 都是**一直累加**的（不是每天自动清零），可以在网页端的 Settings 面板里分别重置/设成某个数字
 - admin 接口现在要求请求体里带 `type: 'grad' | 'non_grad'`，见 `api/certificate-admin.js`
 
