@@ -1,47 +1,219 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>毕业帽检测器</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Grad Detector</title>
 <style>
-  body { font-family: -apple-system, system-ui, sans-serif; max-width: 480px; margin: 0 auto; padding: 12px; background: #111; color: #eee; }
-  h1 { font-size: 18px; }
-  fieldset { border: 1px solid #444; border-radius: 8px; margin-bottom: 12px; }
-  legend { padding: 0 6px; color: #aaa; font-size: 13px; }
-  input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; }
-  button { padding: 10px 16px; font-size: 16px; border-radius: 8px; border: none; margin: 4px 4px 4px 0; }
-  #toggleBtn { background: #2980b9; color: white; }
-  #judgeBtn { background: #e67e22; color: white; font-weight: bold; }
-  .stable { font-size: 22px; font-weight: bold; padding: 10px; border-radius: 8px; text-align: center; }
-  .stable.grad { background: #1e5631; }
-  .stable.non_grad { background: #5a1e1e; }
-  .stable.nobody { background: #333; color: #999; }
-  #preview { width: 100%; border-radius: 8px; background: #000; margin-top: 8px; }
-  #windowInfo { color: #888; font-size: 12px; margin-top: 4px; }
-  #log { font-size: 11px; color: #777; max-height: 140px; overflow-y: auto; margin-top: 8px; font-family: monospace; }
+  :root {
+    --bg-nobody: linear-gradient(160deg, #3a3f58, #23263a);
+    --bg-grad: linear-gradient(160deg, #27ae60, #145a32);
+    --bg-nongrad: linear-gradient(160deg, #ff8a65, #c0392b);
+    --card-bg: rgba(255,255,255,0.12);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    background: var(--bg-nobody);
+    background-size: 200% 200%;
+    transition: background 0.6s ease;
+    color: #fff;
+    overflow-x: hidden;
+  }
+
+  body.state-grad { background: var(--bg-grad); }
+  body.state-non_grad { background: var(--bg-nongrad); }
+
+  .card {
+    text-align: center;
+    padding: 40px 28px;
+    max-width: 420px;
+    width: 90%;
+  }
+
+  .emoji {
+    font-size: 72px;
+    line-height: 1;
+    margin-bottom: 16px;
+    animation: bob 2.4s ease-in-out infinite;
+  }
+
+  @keyframes bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-10px); }
+  }
+
+  .title {
+    font-size: 28px;
+    font-weight: 800;
+    margin: 0 0 12px;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.25);
+  }
+
+  .message {
+    font-size: 17px;
+    opacity: 0.95;
+    margin: 0;
+    line-height: 1.5;
+  }
+
+  /* ---------- gear / settings ---------- */
+  .gear-btn {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255,255,255,0.18);
+    color: #fff;
+    font-size: 20px;
+    cursor: pointer;
+    backdrop-filter: blur(4px);
+    z-index: 20;
+  }
+
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 30;
+  }
+
+  .overlay.hidden { display: none; }
+
+  .panel {
+    background: #22243a;
+    color: #fff;
+    border-radius: 18px;
+    padding: 24px;
+    width: 86%;
+    max-width: 360px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.4);
+  }
+
+  .panel h2 {
+    margin: 0 0 16px;
+    font-size: 20px;
+  }
+
+  .field { margin-bottom: 16px; }
+  .field label {
+    display: block;
+    font-size: 13px;
+    opacity: 0.75;
+    margin-bottom: 6px;
+  }
+  .field input[type=text] {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(255,255,255,0.08);
+    color: #fff;
+    font-size: 14px;
+  }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+    font-size: 14px;
+  }
+
+  .panel button.primary {
+    width: 100%;
+    padding: 12px;
+    border: none;
+    border-radius: 10px;
+    background: #6c5ce7;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* ---------- debug ---------- */
+  #debugSection {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    max-height: 50vh;
+    overflow-y: auto;
+    background: rgba(0,0,0,0.75);
+    padding: 12px;
+    font-family: monospace;
+    font-size: 11px;
+    color: #ccc;
+    backdrop-filter: blur(4px);
+    z-index: 10;
+  }
+  #debugSection.hidden { display: none; }
+  #debugSection h3 { margin: 0 0 6px; font-size: 12px; color: #9fa; }
+  #windowInfo { margin-bottom: 6px; }
+  #preview { width: 100%; max-width: 320px; display: block; border-radius: 8px; background: #000; margin-bottom: 6px; }
+  #saveSampleBtn {
+    padding: 6px 10px;
+    font-size: 11px;
+    border: none;
+    border-radius: 6px;
+    background: #444;
+    color: #fff;
+    margin-bottom: 6px;
+    cursor: pointer;
+  }
+  #log { max-height: 120px; overflow-y: auto; }
 </style>
 </head>
 <body>
-<h1>🎓 毕业帽检测器</h1>
 
-<fieldset>
-  <legend>ESP32 地址</legend>
-  <input type="text" id="esp32Base" placeholder="http://192.168.4.1">
-</fieldset>
+<button id="settingsBtn" class="gear-btn" aria-label="Settings">⚙️</button>
 
-<fieldset>
-  <legend>本地测试图片（没有真 ESP32 时用，循环替代 /capture）</legend>
-  <input type="file" id="mockFiles" accept="image/*" multiple>
-</fieldset>
+<div id="settingsOverlay" class="overlay hidden">
+  <div class="panel">
+    <h2>⚙️ Settings</h2>
+    <div class="field">
+      <label for="esp32Base">ESP32 address</label>
+      <input type="text" id="esp32Base" placeholder="http://192.168.4.1">
+    </div>
+    <div class="switch-row">
+      <span>🐛 Debug mode</span>
+      <input type="checkbox" id="debugToggle">
+    </div>
+    <button id="closeSettingsBtn" class="primary">Done</button>
+  </div>
+</div>
 
-<button id="toggleBtn">开始</button>
-<button id="judgeBtn">按键判定</button>
+<main class="card">
+  <div class="emoji" id="stateEmoji">👀</div>
+  <h1 class="title" id="stateTitle">Looking around...</h1>
+  <p class="message" id="stateMessage">Step closer to the camera!</p>
+</main>
 
-<div id="stableResult" class="stable nobody">无近距离人员</div>
-<div id="windowInfo">窗口: []</div>
-<canvas id="preview"></canvas>
-<div id="log"></div>
+<section id="debugSection" class="hidden">
+  <h3>🐛 Debug</h3>
+  <div id="windowInfo">Window: []</div>
+  <canvas id="preview"></canvas>
+  <button id="saveSampleBtn">📸 Save sample</button>
+  <div id="log"></div>
+</section>
 
 <script src="./app.js"></script>
 </body>

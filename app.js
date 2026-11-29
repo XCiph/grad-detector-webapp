@@ -44,7 +44,7 @@ function loadScript(src) {
     const s = document.createElement('script');
     s.src = src;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error(`加载脚本失败: ${src}`));
+    s.onerror = () => reject(new Error(`Failed to load script: ${src}`));
     document.head.appendChild(s);
   });
 }
@@ -54,11 +54,12 @@ const state = {
   windowBuf: [],              // 每项: {hasPerson:bool, label:'grad'|'non_grad'|null}
   running: false,
   loopTimer: null,
-  lastFrame: null,            // 最近一次抓到的 ImageBitmap，供按键保存测试样本用
+  lastFrame: null,            // 最近一次抓到的 ImageBitmap，供 debug 模式保存样本用
   lastBox: null,
-  mockImages: [],             // 本地测试图片（没有真 ESP32 时用）
-  mockIdx: 0,
   modelsReady: false,
+  debugMode: localStorage.getItem('debugMode') === '1',
+  lastRenderedState: null,
+  lastSentLabel: null,        // 上一次发给 ESP32 的 label，变了才发，不用按键触发
 };
 
 function log(msg) {
@@ -115,16 +116,16 @@ async function loadAssetBytes(url) {
   try {
     const cached = await idbGet(key);
     if (cached) {
-      log(`${url} 命中本地缓存（IndexedDB），跳过下载`);
+      log(`${url} cache hit (IndexedDB), skipping download`);
       return cached;
     }
   } catch (e) {
     console.warn('读取 IndexedDB 缓存失败，改为直接下载：', e);
   }
 
-  log(`${url} 本地没有缓存，下载中…`);
+  log(`${url} not cached, downloading…`);
   const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`下载 ${url} 失败: ${res.status}`);
+  if (!res.ok) throw new Error(`Download failed for ${url}: ${res.status}`);
   const buf = await res.arrayBuffer();
   try {
     await idbSet(key, buf);
@@ -137,7 +138,7 @@ async function loadAssetBytes(url) {
 // ---------- onnxruntime-web 运行时加载 ----------
 
 async function loadOrtRuntime() {
-  log('加载 onnxruntime-web 运行时…');
+  log('Loading onnxruntime-web runtime…');
   const [jsBuf, mjsBuf, wasmBuf] = await Promise.all([
     loadAssetBytes(`${VENDOR_BASE_URL}/ort.wasm.min.js`),
     loadAssetBytes(`${VENDOR_BASE_URL}/ort-wasm-simd-threaded.mjs`),
@@ -166,7 +167,7 @@ async function loadModels() {
 
   await loadOrtRuntime();
 
-  log('加载模型中…');
+  log('Loading models…');
   const opts = { executionProviders: ['wasm'] };
   const [personBuf, hatBuf, gownBuf] = await Promise.all([
     loadAssetBytes(`${MODEL_BASE_URL}/person.onnx`),
@@ -180,7 +181,7 @@ async function loadModels() {
   ]);
   state.sessions = { person, hat, gown };
   state.modelsReady = true;
-  log('模型加载完成');
+  log('Models loaded');
 }
 
 // ---------- 图像预处理工具 ----------
@@ -319,16 +320,11 @@ async function runBinaryClassifier(session, canvas) {
   return logits[0] > logits[1]; // true = 正例
 }
 
-// ---------- 取帧（真 ESP32 或本地测试图） ----------
+// ---------- 取帧 ----------
 
 async function captureFrame() {
-  if (state.mockImages.length > 0) {
-    const bitmap = state.mockImages[state.mockIdx % state.mockImages.length];
-    state.mockIdx++;
-    return bitmap;
-  }
   const res = await fetch(CONFIG.esp32Base + '/capture', { cache: 'no-store' });
-  if (!res.ok) throw new Error(`/capture 返回 ${res.status}`);
+  if (!res.ok) throw new Error(`/capture returned ${res.status}`);
   const blob = await res.blob();
   return await createImageBitmap(blob);
 }
@@ -356,7 +352,7 @@ async function processOneFrame() {
   try {
     bitmap = await captureFrame();
   } catch (e) {
-    log(`取帧失败：${e.message}`);
+    log(`Capture failed: ${e.message}`);
     pushWindow({ hasPerson: false, label: null });
     updateUI();
     return;
@@ -368,7 +364,7 @@ async function processOneFrame() {
   try {
     boxes = await runPersonDetector(bitmap);
   } catch (e) {
-    log(`人体检测出错：${e.message}`);
+    log(`Person detection error: ${e.message}`);
     return;
   }
 
@@ -378,7 +374,7 @@ async function processOneFrame() {
   if (!box) {
     pushWindow({ hasPerson: false, label: null });
     updateUI();
-    drawPreview(bitmap, null, null);
+    if (state.debugMode) drawPreview(bitmap, null, null);
     return;
   }
 
@@ -390,14 +386,14 @@ async function processOneFrame() {
       runBinaryClassifier(state.sessions.gown, crop),
     ]);
   } catch (e) {
-    log(`分类出错：${e.message}`);
+    log(`Classification error: ${e.message}`);
     return;
   }
 
   const label = (hasHat || hasGown) ? 'grad' : 'non_grad';
   pushWindow({ hasPerson: true, label });
   updateUI();
-  drawPreview(bitmap, box, label);
+  if (state.debugMode) drawPreview(bitmap, box, label);
 }
 
 // ---------- UI ----------
@@ -418,36 +414,49 @@ function drawPreview(bitmap, box, label) {
   }
 }
 
+// 三种状态各自的文案/emoji，整体风格走温暖可爱路线。
+const STATE_CONTENT = {
+  nobody: { emoji: '👀', title: 'Looking around...', message: 'Step closer to the camera!' },
+  grad: { emoji: '🎓', title: 'You are a grad! 🎉', message: 'Hey there! Happy graduation day! 🎉' },
+  non_grad: { emoji: '😊', title: 'You are not a grad', message: 'Welcome to UNSW! Hope you have a great time 😊' },
+};
+
+function renderState(stateName) {
+  if (state.lastRenderedState === stateName) return;
+  state.lastRenderedState = stateName;
+  const c = STATE_CONTENT[stateName];
+  document.getElementById('stateEmoji').textContent = c.emoji;
+  document.getElementById('stateTitle').textContent = c.title;
+  document.getElementById('stateMessage').textContent = c.message;
+  document.body.className = `state-${stateName}`;
+}
+
+// 结果一变就自动发给 ESP32，不用手动按键——真实按键在 ESP32 硬件那边，
+// 这里只负责把最新的稳定结果同步过去。
+async function autoSendResult(stateName) {
+  const label = stateName === 'nobody' ? 'none' : stateName;
+  if (label === state.lastSentLabel) return;
+  state.lastSentLabel = label;
+  try {
+    await fetch(`${CONFIG.esp32Base}/result?label=${encodeURIComponent(label)}`);
+    log(`Sent result to ESP32: ${label}`);
+  } catch (e) {
+    log(`Failed to send result: ${e.message}`);
+  }
+}
+
 function updateUI() {
   const stable = computeStable();
-  const el = document.getElementById('stableResult');
-  const textMap = { grad: '毕业生 (grad)', non_grad: '非毕业生 (non_grad)', nobody: '无近距离人员' };
-  el.textContent = textMap[stable.state];
-  el.className = 'stable ' + stable.state;
-  document.getElementById('windowInfo').textContent =
-    `窗口: [${state.windowBuf.map((e) => (e.hasPerson ? e.label : '·')).join(', ')}]`;
-}
+  renderState(stable.state);
+  autoSendResult(stable.state);
 
-// ---------- 按键：发送结果给 ESP32 + 保存测试样本 ----------
-
-async function onJudgeButton() {
-  const stable = computeStable();
-  const labelForEsp32 = stable.state === 'nobody' ? 'none' : stable.state;
-
-  if (state.mockImages.length === 0) {
-    try {
-      const url = `${CONFIG.esp32Base}/result?label=${encodeURIComponent(labelForEsp32)}`;
-      await fetch(url);
-      log(`已发送结果给 ESP32: ${labelForEsp32}`);
-    } catch (e) {
-      log(`发送结果失败：${e.message}`);
-    }
-  } else {
-    log(`(模拟模式，不实际发送) 结果: ${labelForEsp32}`);
+  if (state.debugMode) {
+    document.getElementById('windowInfo').textContent =
+      `Window: [${state.windowBuf.map((e) => (e.hasPerson ? e.label : '·')).join(', ')}]`;
   }
-
-  saveSample(stable.state);
 }
+
+// ---------- debug 模式：保存测试样本 ----------
 
 // 把当前帧 + 检测框 + 稳定结果存成一张图，文件名带时间戳和结果，方便之后人工标注建测试集。
 function saveSample(stableState) {
@@ -473,27 +482,16 @@ function saveSample(stableState) {
   }, 'image/jpeg', 0.92);
 }
 
-// ---------- 本地测试图片（没有真 ESP32 时用，调试/预览用） ----------
-
-async function loadMockImages(fileList) {
-  state.mockImages = [];
-  state.mockIdx = 0;
-  for (const file of fileList) {
-    state.mockImages.push(await createImageBitmap(file));
-  }
-  log(`已加载 ${state.mockImages.length} 张本地测试图片，将循环使用它们代替 ESP32 /capture`);
-}
-
 // ---------- 启动/停止循环 ----------
+// 没有开始/停止按钮了，模型加载完自动开始；stopLoop 留着给以后需要的时候用（目前没有按钮触发）。
 
 function startLoop() {
   if (state.running) return;
   if (!state.modelsReady) {
-    log('模型还没加载好，先等加载完成再点开始');
+    log('Models not ready yet');
     return;
   }
   state.running = true;
-  document.getElementById('toggleBtn').textContent = '停止';
   const tick = async () => {
     if (!state.running) return;
     await processOneFrame();
@@ -505,7 +503,14 @@ function startLoop() {
 function stopLoop() {
   state.running = false;
   clearTimeout(state.loopTimer);
-  document.getElementById('toggleBtn').textContent = '开始';
+}
+
+// ---------- debug 模式开关 / 设置面板 ----------
+
+function applyDebugMode(enabled) {
+  state.debugMode = enabled;
+  document.getElementById('debugSection').classList.toggle('hidden', !enabled);
+  localStorage.setItem('debugMode', enabled ? '1' : '0');
 }
 
 // ---------- 初始化 ----------
@@ -517,19 +522,27 @@ window.addEventListener('DOMContentLoaded', async () => {
     localStorage.setItem('esp32Base', CONFIG.esp32Base);
   });
 
-  document.getElementById('toggleBtn').addEventListener('click', () => {
-    state.running ? stopLoop() : startLoop();
+  document.getElementById('debugToggle').checked = state.debugMode;
+  applyDebugMode(state.debugMode);
+  document.getElementById('debugToggle').addEventListener('change', (e) => applyDebugMode(e.target.checked));
+
+  document.getElementById('settingsBtn').addEventListener('click', () => {
+    document.getElementById('settingsOverlay').classList.remove('hidden');
+  });
+  document.getElementById('closeSettingsBtn').addEventListener('click', () => {
+    document.getElementById('settingsOverlay').classList.add('hidden');
   });
 
-  document.getElementById('judgeBtn').addEventListener('click', onJudgeButton);
-
-  document.getElementById('mockFiles').addEventListener('change', (e) => {
-    if (e.target.files.length > 0) loadMockImages(e.target.files);
+  document.getElementById('saveSampleBtn').addEventListener('click', () => {
+    saveSample(computeStable().state);
   });
+
+  renderState('nobody');
 
   try {
     await loadModels();
+    startLoop();
   } catch (e) {
-    log(`模型加载失败：${e.message}`);
+    log(`Model loading failed: ${e.message}`);
   }
 });
