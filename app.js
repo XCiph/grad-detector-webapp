@@ -603,7 +603,7 @@ function applyDebugMode(enabled) {
   localStorage.setItem('debugMode', enabled ? '1' : '0');
 }
 
-// 点 Start 或 Try Again：清空上一轮的窗口/已发标签，切到 watching 画面，告诉 ESP32 "watching"，开始轮询。
+// 点 Start：清空上一轮的窗口/已发标签，切到 watching 画面，告诉 ESP32 "watching"，开始轮询。
 function startDetection() {
   unlockAudio(); // 必须在点击事件的同步部分里调用，iOS Safari 才认这是"用户交互"
   state.windowBuf = [];
@@ -612,6 +612,14 @@ function startDetection() {
   showScreen(SCREEN.WATCHING);
   sendLabel('watching');
   startLoop();
+}
+
+// 点 Try Again：不直接重新开始检测，回到最开始那个"按 Start"的画面，
+// ESP32 也回到"手机连上了但还没开始"的状态（二维码换成 THIS BIN CHICKEN... 那个画面）。
+function backToStart() {
+  state.finalResult = null;
+  showScreen(SCREEN.START);
+  sendLabel('ready');
 }
 
 // 显示一个短暂的提示条，文字内容每次调用都传进来（不是只有一句固定的"敬请期待"了）。
@@ -724,7 +732,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('startBtn').addEventListener('click', startDetection);
-  document.getElementById('tryAgainBtn').addEventListener('click', startDetection);
+  document.getElementById('tryAgainBtn').addEventListener('click', backToStart);
 
   document.getElementById('certificateBtn').addEventListener('click', showCertificateQR);
   document.getElementById('markRightBtn').addEventListener('click', () => markAccuracy('correct'));
