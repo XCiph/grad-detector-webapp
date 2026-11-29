@@ -6,10 +6,9 @@
 <title>Grad Detector</title>
 <style>
   :root {
-    --bg-nobody: linear-gradient(160deg, #3a3f58, #23263a);
+    --bg-idle: linear-gradient(160deg, #3a3f58, #23263a);
     --bg-grad: linear-gradient(160deg, #27ae60, #145a32);
     --bg-nongrad: linear-gradient(160deg, #ff8a65, #c0392b);
-    --card-bg: rgba(255,255,255,0.12);
   }
 
   * { box-sizing: border-box; }
@@ -25,8 +24,7 @@
     align-items: center;
     justify-content: center;
     min-height: 100vh;
-    background: var(--bg-nobody);
-    background-size: 200% 200%;
+    background: var(--bg-idle);
     transition: background 0.6s ease;
     color: #fff;
     overflow-x: hidden;
@@ -35,12 +33,14 @@
   body.state-grad { background: var(--bg-grad); }
   body.state-non_grad { background: var(--bg-nongrad); }
 
-  .card {
+  .screen {
     text-align: center;
     padding: 40px 28px;
     max-width: 420px;
     width: 90%;
   }
+
+  .screen.hidden { display: none; }
 
   .emoji {
     font-size: 72px;
@@ -67,6 +67,70 @@
     margin: 0;
     line-height: 1.5;
   }
+
+  /* ---------- start button ---------- */
+  .start-btn {
+    font-size: 28px;
+    font-weight: 800;
+    color: #fff;
+    background: linear-gradient(135deg, #6c5ce7, #a29bfe);
+    border: none;
+    border-radius: 50%;
+    width: 220px;
+    height: 220px;
+    cursor: pointer;
+    box-shadow: 0 0 0 0 rgba(108,92,231,0.6);
+    animation: pulse 2.2s infinite;
+  }
+
+  .start-btn:disabled {
+    background: #555;
+    animation: none;
+    cursor: default;
+  }
+
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(108,92,231,0.55); }
+    70%  { box-shadow: 0 0 0 28px rgba(108,92,231,0); }
+    100% { box-shadow: 0 0 0 0 rgba(108,92,231,0); }
+  }
+
+  .hint {
+    margin-top: 18px;
+    font-size: 13px;
+    opacity: 0.7;
+  }
+
+  /* ---------- result actions ---------- */
+  .actions {
+    margin-top: 28px;
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .actions button {
+    font-size: 15px;
+    font-weight: 700;
+    padding: 12px 20px;
+    border-radius: 14px;
+    border: none;
+    cursor: pointer;
+    background: rgba(255,255,255,0.22);
+    color: #fff;
+    backdrop-filter: blur(4px);
+  }
+
+  .actions button:active { transform: scale(0.96); }
+
+  .toast {
+    margin-top: 10px;
+    font-size: 13px;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+  }
+  .toast.show { opacity: 0.9; }
 
   /* ---------- gear / settings ---------- */
   .gear-btn {
@@ -201,11 +265,30 @@
   </div>
 </div>
 
-<main class="card">
-  <div class="emoji" id="stateEmoji">👀</div>
-  <h1 class="title" id="stateTitle">Looking around...</h1>
-  <p class="message" id="stateMessage">Step closer to the camera!</p>
-</main>
+<!-- 还没点 Start -->
+<div id="screenStart" class="screen">
+  <button id="startBtn" class="start-btn" disabled>Loading…</button>
+  <p class="hint">Tap to find out if you're a grad! 🎓</p>
+</div>
+
+<!-- 正在找人 / 检测中 -->
+<div id="screenWatching" class="screen hidden">
+  <div class="emoji">👀</div>
+  <h1 class="title">Looking around...</h1>
+  <p class="message">Step closer to the camera!</p>
+</div>
+
+<!-- 最终结果，停在这里直到按 Try Again -->
+<div id="screenResult" class="screen hidden">
+  <div class="emoji" id="resultEmoji">🎓</div>
+  <h1 class="title" id="resultTitle">You are a grad! 🎉</h1>
+  <p class="message" id="resultMessage">Hey there! Happy graduation day! 🎉</p>
+  <div class="actions">
+    <button id="tryAgainBtn">🔁 Try Again</button>
+    <button id="certificateBtn">📜 Certificate</button>
+  </div>
+  <div id="certToast" class="toast">Coming soon! 📜</div>
+</div>
 
 <section id="debugSection" class="hidden">
   <h3>🐛 Debug</h3>

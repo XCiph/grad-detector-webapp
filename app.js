@@ -58,8 +58,9 @@ const state = {
   lastBox: null,
   modelsReady: false,
   debugMode: localStorage.getItem('debugMode') === '1',
-  lastRenderedState: null,
   lastSentLabel: null,        // 上一次发给 ESP32 的 label，变了才发，不用按键触发
+  screen: 'start',            // 'start' | 'watching' | 'result'
+  finalResult: null,          // 锁定结果后是 'grad' 或 'non_grad'，用来给 body 上背景色
 };
 
 function log(msg) {
@@ -414,40 +415,59 @@ function drawPreview(bitmap, box, label) {
   }
 }
 
-// 三种状态各自的文案/emoji，整体风格走温暖可爱路线。
-const STATE_CONTENT = {
-  nobody: { emoji: '👀', title: 'Looking around...', message: 'Step closer to the camera!' },
+// ---------- 三个画面：start(没点开始) → watching(正在找人/检测) → result(定格在结果上) ----------
+const SCREEN = { START: 'start', WATCHING: 'watching', RESULT: 'result' };
+
+const RESULT_CONTENT = {
   grad: { emoji: '🎓', title: 'You are a grad! 🎉', message: 'Hey there! Happy graduation day! 🎉' },
   non_grad: { emoji: '😊', title: 'You are not a grad', message: 'Welcome to UNSW! Hope you have a great time 😊' },
 };
 
-function renderState(stateName) {
-  if (state.lastRenderedState === stateName) return;
-  state.lastRenderedState = stateName;
-  const c = STATE_CONTENT[stateName];
-  document.getElementById('stateEmoji').textContent = c.emoji;
-  document.getElementById('stateTitle').textContent = c.title;
-  document.getElementById('stateMessage').textContent = c.message;
-  document.body.className = `state-${stateName}`;
+function showScreen(screen) {
+  state.screen = screen;
+  document.getElementById('screenStart').classList.toggle('hidden', screen !== SCREEN.START);
+  document.getElementById('screenWatching').classList.toggle('hidden', screen !== SCREEN.WATCHING);
+  document.getElementById('screenResult').classList.toggle('hidden', screen !== SCREEN.RESULT);
+  document.body.className = screen === SCREEN.RESULT ? `state-${state.finalResult}` : '';
 }
 
-// 结果一变就自动发给 ESP32，不用手动按键——真实按键在 ESP32 硬件那边，
-// 这里只负责把最新的稳定结果同步过去。
-async function autoSendResult(stateName) {
-  const label = stateName === 'nobody' ? 'none' : stateName;
-  if (label === state.lastSentLabel) return;
-  state.lastSentLabel = label;
+// 给 ESP32 发一个 label，/result?label=ready|watching|grad|non_grad|none|idle，对应它屏幕上的各个画面。
+async function sendLabel(label) {
   try {
     await fetch(`${CONFIG.esp32Base}/result?label=${encodeURIComponent(label)}`);
-    log(`Sent result to ESP32: ${label}`);
+    log(`Sent label to ESP32: ${label}`);
   } catch (e) {
-    log(`Failed to send result: ${e.message}`);
+    log(`Failed to send label ${label}: ${e.message}`);
+  }
+}
+
+// 真的拿到 grad/non_grad 之后：停止轮询（"关掉摄像头"）、切到结果画面，停在那不动，
+// 直到用户按 Try Again。中途的 none（没人靠近）不触发这个，继续等人过来。
+function lockInResult(finalState) {
+  stopLoop();
+  state.finalResult = finalState;
+  const c = RESULT_CONTENT[finalState];
+  document.getElementById('resultEmoji').textContent = c.emoji;
+  document.getElementById('resultTitle').textContent = c.title;
+  document.getElementById('resultMessage').textContent = c.message;
+  showScreen(SCREEN.RESULT);
+}
+
+// 每帧算出来的稳定结果，变了才发给 ESP32（不用按键，自动同步）；
+// 一旦是确定的 grad/non_grad，顺便锁定网页这边的结果画面。
+function autoSendResult(stateName) {
+  const label = stateName === 'nobody' ? 'none' : stateName;
+  if (label !== state.lastSentLabel) {
+    state.lastSentLabel = label;
+    sendLabel(label);
+  }
+  if (stateName === 'grad' || stateName === 'non_grad') {
+    lockInResult(stateName);
   }
 }
 
 function updateUI() {
   const stable = computeStable();
-  renderState(stable.state);
   autoSendResult(stable.state);
 
   if (state.debugMode) {
@@ -483,7 +503,7 @@ function saveSample(stableState) {
 }
 
 // ---------- 启动/停止循环 ----------
-// 没有开始/停止按钮了，模型加载完自动开始；stopLoop 留着给以后需要的时候用（目前没有按钮触发）。
+// 按 Start / Try Again 才开始；拿到稳定的 grad/non_grad 后 lockInResult() 会调用 stopLoop() 关掉摄像头轮询。
 
 function startLoop() {
   if (state.running) return;
@@ -495,7 +515,11 @@ function startLoop() {
   const tick = async () => {
     if (!state.running) return;
     await processOneFrame();
-    state.loopTimer = setTimeout(tick, CONFIG.captureIntervalMs);
+    // lockInResult() 可能在 processOneFrame 里调用了 stopLoop()，这里要再检查一次，
+    // 不然会排一个没人要的 setTimeout，等 Try Again 重新开始后变成一个多余的野循环。
+    if (state.running) {
+      state.loopTimer = setTimeout(tick, CONFIG.captureIntervalMs);
+    }
   };
   tick();
 }
@@ -511,6 +535,16 @@ function applyDebugMode(enabled) {
   state.debugMode = enabled;
   document.getElementById('debugSection').classList.toggle('hidden', !enabled);
   localStorage.setItem('debugMode', enabled ? '1' : '0');
+}
+
+// 点 Start 或 Try Again：清空上一轮的窗口/已发标签，切到 watching 画面，告诉 ESP32 "watching"，开始轮询。
+function startDetection() {
+  state.windowBuf = [];
+  state.lastSentLabel = null;
+  state.finalResult = null;
+  showScreen(SCREEN.WATCHING);
+  sendLabel('watching');
+  startLoop();
 }
 
 // ---------- 初始化 ----------
@@ -537,12 +571,36 @@ window.addEventListener('DOMContentLoaded', async () => {
     saveSample(computeStable().state);
   });
 
-  renderState('nobody');
+  document.getElementById('startBtn').addEventListener('click', startDetection);
+  document.getElementById('tryAgainBtn').addEventListener('click', startDetection);
+
+  // Certificate 只是个占位按钮，先提示"敬请期待"，具体生成证书的功能以后再做。
+  document.getElementById('certificateBtn').addEventListener('click', () => {
+    const toast = document.getElementById('certToast');
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 2000);
+  });
+
+  showScreen(SCREEN.START);
+
+  // 页面加载成功说明手机已经连上了，ESP32 从二维码切到 "THIS BIN CHICKEN..." 画面，但还没开始检测。
+  sendLabel('ready');
 
   try {
     await loadModels();
-    startLoop();
+    const btn = document.getElementById('startBtn');
+    btn.disabled = false;
+    btn.textContent = 'Start! 🚀';
   } catch (e) {
     log(`Model loading failed: ${e.message}`);
+  }
+});
+
+// 页面要关掉/离开了，尽量通知 ESP32 回到二维码待机画面（keepalive 让请求能在页面消失前发出去）。
+window.addEventListener('pagehide', () => {
+  try {
+    fetch(`${CONFIG.esp32Base}/result?label=idle`, { keepalive: true }).catch(() => {});
+  } catch (e) {
+    // 忽略——页面都要关了，发不出去就算了
   }
 });
