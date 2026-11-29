@@ -51,6 +51,7 @@ function esc(str) {
 const CONTACT_LINE1 = 'Love this project? Check me out on LinkedIn!';
 const CONTACT_LINE2 = 'linkedin.com/in/xinyue-feng-75117b81';
 const CONTACT_LINE3 = 'Xinyue (Tim) Feng · f.xinyue098@gmail.com';
+const DISCLAIMER = 'No photographic information is stored in this project.';
 
 // 证书画 ibis + 正式文案 + 日期 + 联系方式。date 是调用方算好传进来的字符串，这里不处理时区。
 function buildCertificateSVG({ type, counter, date }) {
@@ -98,6 +99,7 @@ function buildCertificateSVG({ type, counter, date }) {
   <text x="${W / 2}" y="838" text-anchor="middle" font-family="Playfair Display" font-size="24" fill="#2f2a22">${esc(CONTACT_LINE1)}</text>
   <text x="${W / 2}" y="870" text-anchor="middle" font-family="Playfair Display" font-size="22" fill="#4a4330">${esc(CONTACT_LINE2)}</text>
   <text x="${W / 2}" y="900" text-anchor="middle" font-family="Playfair Display" font-size="20" fill="#4a4330">${esc(CONTACT_LINE3)}</text>
+  <text x="${W / 2}" y="930" text-anchor="middle" font-family="Playfair Display" font-size="16" fill="#a79a78">${esc(DISCLAIMER)}</text>
 </svg>`;
 }
 
