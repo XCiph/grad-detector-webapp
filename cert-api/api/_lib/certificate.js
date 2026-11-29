@@ -1,6 +1,15 @@
+const fs = require('fs');
 const path = require('path');
 const { Resvg } = require('@resvg/resvg-js');
-const { ibisSVG } = require('./ibis');
+
+// 用户自己的毛绒博士帽 ibis 玩偶照片（抠了透明背景），取代原来手画的 SVG 版本。
+// 原图裁掉空白边之后是 315x290，这里按这个比例缩小到证书上实际展示的尺寸。
+const IBIS_B64 = fs.readFileSync(path.join(__dirname, 'images', 'ibis.png')).toString('base64');
+const IBIS_IMG_W = 260;
+const IBIS_IMG_H = Math.round(260 * (290 / 315));
+const IBIS_X = 70;
+const IBIS_BOTTOM_Y = 790; // 留在联系方式那条分隔线（y=800）上面一点
+const IBIS_Y = IBIS_BOTTOM_Y - IBIS_IMG_H;
 
 // 走 resvg（Rust 写的 SVG 渲染器）而不是 sharp 自带的那套——踩过两个坑才换过来的：
 // 1) <text>+@font-face data URI 在 Vercel 的 Linux 环境下 librsvg 不认，文字直接消失；
@@ -80,10 +89,9 @@ function buildCertificateSVG({ type, counter, date }) {
   <line x1="${W - 420}" y1="620" x2="${W - 120}" y2="620" stroke="#2f2a22" stroke-width="1"/>
   <text x="${W - 120}" y="652" text-anchor="end" font-family="Playfair Display" font-size="30" fill="#2f2a22">&#8212; UNSW Bin Bird</text>
 
-  <!-- 吉祥物，放左下角压着边框，像个盖章 -->
-  <g transform="translate(80, 565) scale(1.3)">
-    ${ibisSVG()}
-  </g>
+  <!-- 吉祥物玩偶照片，放左下角压着边框，像个盖章；阴影保留，垫在图片下面 -->
+  <ellipse cx="${IBIS_X + IBIS_IMG_W / 2}" cy="${IBIS_BOTTOM_Y - 6}" rx="${IBIS_IMG_W * 0.4}" ry="9" fill="#000000" opacity="0.1"/>
+  <image x="${IBIS_X}" y="${IBIS_Y}" width="${IBIS_IMG_W}" height="${IBIS_IMG_H}" href="data:image/png;base64,${IBIS_B64}"/>
 
   <!-- 联系方式 -->
   <line x1="360" y1="800" x2="${W - 120}" y2="800" stroke="#b8933f" stroke-width="1"/>
