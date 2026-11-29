@@ -200,7 +200,8 @@
     opacity: 0.75;
     margin-bottom: 6px;
   }
-  .field input[type=text] {
+  .field input[type=text],
+  .field select {
     width: 100%;
     padding: 10px 12px;
     border-radius: 10px;
@@ -209,6 +210,7 @@
     color: #fff;
     font-size: 14px;
   }
+  .field select option { color: #000; }
 
   .switch-row {
     display: flex;
@@ -297,6 +299,14 @@
     <div class="switch-row">
       <span>🐛 Debug mode</span>
       <input type="checkbox" id="debugToggle">
+    </div>
+
+    <div class="field">
+      <label for="captureSpeedSelect">📸 Capture speed</label>
+      <select id="captureSpeedSelect">
+        <option value="fast">Fast (~5fps)</option>
+        <option value="slow">Slow (~1fps, more stable)</option>
+      </select>
     </div>
 
     <div class="field">

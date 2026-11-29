@@ -1,12 +1,17 @@
 // 毕业帽检测器 —— 浏览器端推理（人体检测 + has_hat / has_gown 两个二分类器）。
 // 所有计算都在手机浏览器里跑，ESP32 只提供 /capture（取一帧）和 /result?label=...（显示结果）两个接口。
 
+// Settings 里"Capture speed"下拉框的两个选项对应的 captureIntervalMs——
+// 现场如果 5fps 误判太多，不用叫我改代码，直接切成 Slow 就行。
+const CAPTURE_SPEED_MS = { fast: 200, slow: 800 };
+
 const CONFIG = {
   // 页面现在由 ESP32 自己托管（同源），默认就用当前页面的地址，不用再填一个跨源地址——
   // 跨源会撞上 HTTPS 页面访问 HTTP 接口的混合内容拦截（iOS Safari 尤其严格，加 CORS 头也没用，
   // 混合内容拦截在 CORS 检查之前就把请求挡掉了）。这个输入框留着只是方便你本地开发时测试。
   esp32Base: localStorage.getItem('esp32Base') || window.location.origin,
-  captureIntervalMs: 200,     // 多久拉一帧，目标 5fps（实际能到多少取决于手机跑三个模型的速度，见下面 tick() 里的计时日志）
+  // 目标 fps（实际能到多少取决于手机跑三个模型的速度，见下面 tick() 里的计时日志）。
+  captureIntervalMs: CAPTURE_SPEED_MS[localStorage.getItem('captureSpeed')] ?? CAPTURE_SPEED_MS.fast,
   windowSize: 5,              // 滑动窗口帧数
   minQualifyingFrames: 3,     // 窗口里至少要有几帧"有合格的人"才给出 grad/non_grad，否则算"无近距离人员"
   minBoxHeightFrac: 0.40,     // 人体框高 / 画面高，至少要达到这个比例才算"近距离"
@@ -719,6 +724,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('debugToggle').checked = state.debugMode;
   applyDebugMode(state.debugMode);
   document.getElementById('debugToggle').addEventListener('change', (e) => applyDebugMode(e.target.checked));
+
+  document.getElementById('captureSpeedSelect').value = localStorage.getItem('captureSpeed') || 'fast';
+  document.getElementById('captureSpeedSelect').addEventListener('change', (e) => {
+    localStorage.setItem('captureSpeed', e.target.value);
+    CONFIG.captureIntervalMs = CAPTURE_SPEED_MS[e.target.value];
+    log(`Capture speed set to ${e.target.value} (${CONFIG.captureIntervalMs}ms)`);
+  });
 
   document.getElementById('settingsBtn').addEventListener('click', () => {
     document.getElementById('settingsOverlay').classList.remove('hidden');
