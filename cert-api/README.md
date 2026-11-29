@@ -33,18 +33,17 @@ Serverless Function 每次调用都是全新的，本地变量/文件存不住�
 
 `@vercel/kv` 的代码默认就读这几个自动注入的环境变量，我这边代码不用改。
 
-## 第三步：设置这几个环境变量
+## 第三步：设置环境变量
 
 Vercel Dashboard → 项目 → **Settings → Environment Variables**，加上：
 
 | 变量名 | 说明 | 例子 |
 |---|---|---|
-| `CERT_CONTACT_NAME` | 显示在证书底部的名字 | `Cindy` |
-| `CERT_CONTACT_EMAIL` | 显示在证书底部的邮箱 | `xxx@gmail.com` |
-| `CERT_CONTACT_LINKEDIN` | 显示在证书底部的 LinkedIn（文本，不是链接，图片点不了） | `linkedin.com/in/xxx` |
 | `CERT_ADMIN_TOKEN` | 重置计数器用的密码，自己随便挑一个随机字符串 | 比如用密码生成器生成一串 |
 
-这四个都没设的话：联系方式会显示占位符文字，`CERT_ADMIN_TOKEN` 没设的话 admin 接口会直接拒绝所有请求（不会出现"谁都能重置"的情况）。
+没设的话 admin 接口会直接拒绝所有请求（不会出现"谁都能重置"的情况）。
+
+联系方式（名字/邮箱/LinkedIn）**不在证书图片里**，是网页端（`index.html` 的 `.contact-footer`）里的纯文字，跟这个 API 没关系，改那边的占位符就行。
 
 ## 第四步：部署
 
@@ -58,11 +57,16 @@ https://filledfortress.top/api/certificate?result=grad
 
 ## 关于计数器
 
-- 是**一直累加**的（不是每天自动清零），可以在网页端的 Settings 面板里手动重置或设成某个数字（下一节会说）
-- grad 和 non-grad 共用一个计数器，没有分开计数 —— 如果你想要分开，告诉我，改起来很快
+- grad 和 non-grad **各自独立计数**（KV 里是两个 key：`cert_counter_grad` / `cert_counter_non_grad`）
+- 都是**一直累加**的（不是每天自动清零），可以在网页端的 Settings 面板里分别重置/设成某个数字
+- admin 接口现在要求请求体里带 `type: 'grad' | 'non_grad'`，见 `api/certificate-admin.js`
+
+## 证书上的日期
+
+用 `Intl.DateTimeFormat` 按 `Australia/Sydney` 时区算的，不受 Vercel 服务器实际在哪个地区部署的影响。
 
 ## 还没做的部分 / 你可能要自己调整的地方
 
-- **联系方式三个环境变量**：我没有你真实的名字/邮箱/LinkedIn，先放的占位符，你部署的时候自己填真实值
 - **Admin token**：这个必须你自己定，不能让我帮你定一个密码然后告诉你
-- 如果证书上想加日期戳、UNSW 校徽配色、或者把计数器拆成 grad/non-grad 各自独立，这些都是现在故意没加的（没在你原始需求里），想要的话说一声我再加
+- 联系方式占位符在 `index.html` 的 `.contact-footer` 里，部署前记得把 LinkedIn 链接/名字/邮箱改成真实的
+- 如果想加 UNSW 校徽配色之类的装饰，这个故意没加（没在原始需求里），想要的话说一声我再加

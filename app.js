@@ -602,9 +602,10 @@ async function callCertAdmin(body) {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.ok === false ? JSON.stringify(data) : `HTTP ${res.status}`);
-    statusEl.textContent = `Counter is now ${data.counter}.`;
+    const text = await res.text();
+    if (!res.ok) throw new Error(text || `HTTP ${res.status}`);
+    const data = JSON.parse(text);
+    statusEl.textContent = `${data.type} counter is now ${data.counter}.`;
   } catch (e) {
     statusEl.textContent = `Failed: ${e.message}`;
   }
@@ -643,11 +644,17 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('certAdminToken').addEventListener('change', (e) => {
     localStorage.setItem('certAdminToken', e.target.value);
   });
-  document.getElementById('certResetBtn').addEventListener('click', () => callCertAdmin({ action: 'reset' }));
-  document.getElementById('certSetBtn').addEventListener('click', () => {
-    const value = Number(document.getElementById('certSetValue').value);
+  document.getElementById('certResetGradBtn').addEventListener('click', () => callCertAdmin({ action: 'reset', type: 'grad' }));
+  document.getElementById('certSetGradBtn').addEventListener('click', () => {
+    const value = Number(document.getElementById('certSetGradValue').value);
     if (!Number.isFinite(value)) return;
-    callCertAdmin({ action: 'set', value });
+    callCertAdmin({ action: 'set', type: 'grad', value });
+  });
+  document.getElementById('certResetNonGradBtn').addEventListener('click', () => callCertAdmin({ action: 'reset', type: 'non_grad' }));
+  document.getElementById('certSetNonGradBtn').addEventListener('click', () => {
+    const value = Number(document.getElementById('certSetNonGradValue').value);
+    if (!Number.isFinite(value)) return;
+    callCertAdmin({ action: 'set', type: 'non_grad', value });
   });
 
   showScreen(SCREEN.START);

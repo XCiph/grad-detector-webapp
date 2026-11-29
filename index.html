@@ -132,6 +132,14 @@
   }
   .toast.show { opacity: 0.9; }
 
+  .contact-footer {
+    margin-top: 24px;
+    font-size: 12px;
+    line-height: 1.7;
+    opacity: 0.65;
+  }
+  .contact-footer a { color: inherit; }
+
   /* ---------- gear / settings ---------- */
   .gear-btn {
     position: fixed;
@@ -284,12 +292,23 @@
 
     <div class="field">
       <label for="certAdminToken">🎓 Certificate admin token</label>
-      <input type="password" id="certAdminToken" placeholder="(leave blank unless resetting counter)">
+      <input type="password" id="certAdminToken" placeholder="(leave blank unless resetting counters)">
     </div>
-    <div class="switch-row" style="gap:8px;">
-      <button id="certResetBtn" class="mini-btn">Reset counter</button>
-      <input type="number" id="certSetValue" placeholder="e.g. 100" style="width:90px;">
-      <button id="certSetBtn" class="mini-btn">Set</button>
+    <div class="field">
+      <label style="margin-bottom:4px;">Grad counter</label>
+      <div class="switch-row" style="gap:8px;">
+        <button id="certResetGradBtn" class="mini-btn">Reset</button>
+        <input type="number" id="certSetGradValue" placeholder="e.g. 100" style="width:90px;">
+        <button id="certSetGradBtn" class="mini-btn">Set</button>
+      </div>
+    </div>
+    <div class="field">
+      <label style="margin-bottom:4px;">Non-grad counter</label>
+      <div class="switch-row" style="gap:8px;">
+        <button id="certResetNonGradBtn" class="mini-btn">Reset</button>
+        <input type="number" id="certSetNonGradValue" placeholder="e.g. 100" style="width:90px;">
+        <button id="certSetNonGradBtn" class="mini-btn">Set</button>
+      </div>
     </div>
     <div id="certAdminStatus" class="hint" style="margin-top:-8px; margin-bottom:16px;"></div>
 
@@ -319,7 +338,12 @@
     <button id="tryAgainBtn">🔁 Try Again</button>
     <button id="certificateBtn">📜 Certificate</button>
   </div>
-  <div id="certToast" class="toast">Coming soon! 📜</div>
+  <div id="certToast" class="toast"></div>
+  <p class="contact-footer">
+    Love this project? Check me out on LinkedIn!<br>
+    <a href="https://www.linkedin.com/in/YOUR-LINKEDIN" target="_blank" rel="noopener">linkedin.com/in/YOUR-LINKEDIN</a><br>
+    YOUR NAME &middot; your@email.com
+  </p>
 </div>
 
 <section id="debugSection" class="hidden">

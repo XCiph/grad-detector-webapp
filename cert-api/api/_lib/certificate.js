@@ -31,11 +31,13 @@ function esc(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// contact = { name, email, linkedin }
-function buildCertificateSVG({ type, counter, contact }) {
+// 证书本身只画 ibis + 正式文案 + 日期，不含任何联系方式——联系方式作为纯文本放在网页上，
+// 不进图片（用户明确要求两者分开）。date 是调用方算好传进来的字符串，这里不处理时区。
+function buildCertificateSVG({ type, counter, date }) {
   const copy = COPY[type] || COPY.non_grad;
   const line1 = esc(copy.line1(counter));
   const line2 = esc(copy.line2);
+  const dateLine = esc(`— ${date} —`);
 
   return `
 <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
@@ -66,23 +68,18 @@ function buildCertificateSVG({ type, counter, contact }) {
   <path d="M ${W / 2 - 28} 182 l 14 -10 l 14 10 l -14 10 Z" fill="#b8933f"/>
 
   <!-- 正文 -->
-  <text x="${W / 2}" y="430" text-anchor="middle" class="serif" font-size="58" fill="#1f1b14">${line1}</text>
-  <text x="${W / 2}" y="492" text-anchor="middle" class="serif" font-style="italic" font-size="34" fill="#4a4330">${line2}</text>
+  <text x="${W / 2}" y="420" text-anchor="middle" class="serif" font-size="58" fill="#1f1b14">${line1}</text>
+  <text x="${W / 2}" y="482" text-anchor="middle" class="serif" font-style="italic" font-size="34" fill="#4a4330">${line2}</text>
+  <text x="${W / 2}" y="534" text-anchor="middle" class="serif" font-size="24" fill="#8a7d5c">${dateLine}</text>
 
   <!-- 签名 -->
-  <line x1="${W - 420}" y1="580" x2="${W - 120}" y2="580" stroke="#2f2a22" stroke-width="1"/>
-  <text x="${W - 120}" y="612" text-anchor="end" class="serif" font-size="30" fill="#2f2a22">&#8212; UNSW Bin Bird</text>
+  <line x1="${W - 420}" y1="620" x2="${W - 120}" y2="620" stroke="#2f2a22" stroke-width="1"/>
+  <text x="${W - 120}" y="652" text-anchor="end" class="serif" font-size="30" fill="#2f2a22">&#8212; UNSW Bin Bird</text>
 
   <!-- 吉祥物，放左下角压着边框，像个盖章 -->
-  <g transform="translate(90, 553) scale(1.15)">
+  <g transform="translate(80, 565) scale(1.3)">
     ${ibisSVG()}
   </g>
-
-  <!-- 联系方式 footer -->
-  <line x1="120" y1="864" x2="${W - 120}" y2="864" stroke="#b8933f" stroke-width="1"/>
-  <text x="${W / 2}" y="898" text-anchor="middle" class="serif" font-size="24" fill="#2f2a22">Love this project? Check me out on LinkedIn!</text>
-  <text x="${W / 2}" y="928" text-anchor="middle" class="serif" font-size="22" fill="#4a4330">${esc(contact.linkedin)}</text>
-  <text x="${W / 2}" y="954" text-anchor="middle" class="serif" font-size="20" fill="#4a4330">${esc(contact.name)} &#183; ${esc(contact.email)}</text>
 </svg>`;
 }
 

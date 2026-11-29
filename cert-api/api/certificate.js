@@ -1,13 +1,15 @@
 const { kv } = require('@vercel/kv');
 const { renderCertificatePNG } = require('./_lib/certificate');
 
-// 联系方式从环境变量读，部署时在 Vercel 项目的 Settings -> Environment Variables 里设置：
-// CERT_CONTACT_NAME / CERT_CONTACT_EMAIL / CERT_CONTACT_LINKEDIN
-const CONTACT = {
-  name: process.env.CERT_CONTACT_NAME || 'YOUR NAME',
-  email: process.env.CERT_CONTACT_EMAIL || 'you@example.com',
-  linkedin: process.env.CERT_CONTACT_LINKEDIN || 'linkedin.com/in/yourprofile',
-};
+// 悉尼时区的日期，不管 Vercel 的服务器实际跑在哪个地区。
+function sydneyDateString() {
+  return new Intl.DateTimeFormat('en-AU', {
+    timeZone: 'Australia/Sydney',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(new Date());
+}
 
 module.exports = async (req, res) => {
   // ESP32 页面和这个 API 不同源，没有这个头浏览器会拒绝读取返回的图片。
@@ -21,16 +23,17 @@ module.exports = async (req, res) => {
 
   let counter;
   try {
-    counter = await kv.incr('cert_counter');
+    // grad 和 non_grad 分开计数，各自独立累加。
+    counter = await kv.incr(`cert_counter_${type}`);
   } catch (e) {
     res.status(500).send('Counter store unavailable: ' + e.message);
     return;
   }
 
   try {
-    const png = await renderCertificatePNG({ type, counter, contact: CONTACT });
+    const png = await renderCertificatePNG({ type, counter, date: sydneyDateString() });
     res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Content-Disposition', `attachment; filename="grad-certificate-${counter}.png"`);
+    res.setHeader('Content-Disposition', `attachment; filename="grad-certificate-${type}-${counter}.png"`);
     res.status(200).send(png);
   } catch (e) {
     res.status(500).send('Failed to render certificate: ' + e.message);

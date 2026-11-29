@@ -1,6 +1,7 @@
 const { kv } = require('@vercel/kv');
 
-// 重置/设置计数器的管理接口。需要在 Vercel 项目的环境变量里设 CERT_ADMIN_TOKEN（自己挑一个随机字符串），
+// 重置/设置计数器的管理接口，grad 和 non_grad 是分开的两个计数器，每次调用必须指定 type。
+// 需要在 Vercel 项目的环境变量里设 CERT_ADMIN_TOKEN（自己挑一个随机字符串），
 // 调用方在 Authorization 头里带 "Bearer <token>"。网页端的 Settings 面板会调用这个接口。
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -28,17 +29,23 @@ module.exports = async (req, res) => {
   }
   body = body || {};
 
+  if (body.type !== 'grad' && body.type !== 'non_grad') {
+    res.status(400).send('Bad request: type must be "grad" or "non_grad"');
+    return;
+  }
+  const key = `cert_counter_${body.type}`;
+
   try {
     if (body.action === 'reset') {
-      await kv.set('cert_counter', 0);
+      await kv.set(key, 0);
     } else if (body.action === 'set' && Number.isFinite(body.value)) {
-      await kv.set('cert_counter', Math.max(0, Math.floor(body.value)));
+      await kv.set(key, Math.max(0, Math.floor(body.value)));
     } else {
       res.status(400).send('Bad request: action must be "reset", or "set" with a numeric value');
       return;
     }
-    const current = await kv.get('cert_counter');
-    res.status(200).json({ ok: true, counter: current });
+    const current = await kv.get(key);
+    res.status(200).json({ ok: true, type: body.type, counter: current });
   } catch (e) {
     res.status(500).send('Failed: ' + e.message);
   }
