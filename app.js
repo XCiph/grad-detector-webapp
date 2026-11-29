@@ -17,6 +17,11 @@ const CONFIG = {
   displayHoldMs: 5000,        // 按键后结果显示多久
 };
 
+// 证书生成 API，部署在自己的域名上（见 cert-api/README.md），和 ESP32 完全是两码事。
+// ESP32 页面是 http，这里是 https——这个方向（http 页面 fetch https 接口）不会被混合内容拦截，
+// 拦截只发生在反过来的时候。
+const CERT_API_BASE = 'https://filledfortress.top';
+
 // 模型文件 + onnxruntime-web 运行时都从 GitHub 加载，ESP32 只需要托管 index.html/app.js 这两个
 // 小文件（不用 SD 卡）。好处是快、换模型/运行时只用推新 commit+打新 tag。
 // 要求：手机连的 WiFi 要能同时到外网和到 ESP32（比如学校 WiFi，ESP32 站点模式接进去）。
@@ -547,6 +552,64 @@ function startDetection() {
   startLoop();
 }
 
+// 显示一个短暂的提示条，文字内容每次调用都传进来（不是只有一句固定的"敬请期待"了）。
+function showToast(message, durationMs = 2500) {
+  const toast = document.getElementById('certToast');
+  toast.textContent = message;
+  toast.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => toast.classList.remove('show'), durationMs);
+}
+
+// 点 Certificate：去 CERT_API_BASE 生成一张证书图片并触发下载。
+async function downloadCertificate() {
+  if (!state.finalResult) return;
+  const btn = document.getElementById('certificateBtn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Generating...';
+  try {
+    const res = await fetch(`${CERT_API_BASE}/api/certificate?result=${state.finalResult}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'grad-certificate.png';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    log(`Certificate failed: ${e.message}`);
+    showToast('Could not generate certificate 😢');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+// ---------- Settings 里的证书计数器管理（重置 / 设成指定值） ----------
+
+async function callCertAdmin(body) {
+  const token = localStorage.getItem('certAdminToken') || '';
+  const statusEl = document.getElementById('certAdminStatus');
+  if (!token) {
+    statusEl.textContent = 'Set an admin token first.';
+    return;
+  }
+  statusEl.textContent = 'Working...';
+  try {
+    const res = await fetch(`${CERT_API_BASE}/api/certificate-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.ok === false ? JSON.stringify(data) : `HTTP ${res.status}`);
+    statusEl.textContent = `Counter is now ${data.counter}.`;
+  } catch (e) {
+    statusEl.textContent = `Failed: ${e.message}`;
+  }
+}
+
 // ---------- 初始化 ----------
 
 window.addEventListener('DOMContentLoaded', async () => {
@@ -574,11 +637,17 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('startBtn').addEventListener('click', startDetection);
   document.getElementById('tryAgainBtn').addEventListener('click', startDetection);
 
-  // Certificate 只是个占位按钮，先提示"敬请期待"，具体生成证书的功能以后再做。
-  document.getElementById('certificateBtn').addEventListener('click', () => {
-    const toast = document.getElementById('certToast');
-    toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 2000);
+  document.getElementById('certificateBtn').addEventListener('click', downloadCertificate);
+
+  document.getElementById('certAdminToken').value = localStorage.getItem('certAdminToken') || '';
+  document.getElementById('certAdminToken').addEventListener('change', (e) => {
+    localStorage.setItem('certAdminToken', e.target.value);
+  });
+  document.getElementById('certResetBtn').addEventListener('click', () => callCertAdmin({ action: 'reset' }));
+  document.getElementById('certSetBtn').addEventListener('click', () => {
+    const value = Number(document.getElementById('certSetValue').value);
+    if (!Number.isFinite(value)) return;
+    callCertAdmin({ action: 'set', value });
   });
 
   showScreen(SCREEN.START);

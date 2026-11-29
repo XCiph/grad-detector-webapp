@@ -201,6 +201,26 @@
     font-size: 14px;
   }
 
+  .mini-btn {
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.25);
+    background: rgba(255,255,255,0.1);
+    color: #fff;
+    cursor: pointer;
+  }
+
+  #certSetValue {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(255,255,255,0.08);
+    color: #fff;
+    font-size: 13px;
+  }
+
   .panel button.primary {
     width: 100%;
     padding: 12px;
@@ -261,6 +281,18 @@
       <span>🐛 Debug mode</span>
       <input type="checkbox" id="debugToggle">
     </div>
+
+    <div class="field">
+      <label for="certAdminToken">🎓 Certificate admin token</label>
+      <input type="password" id="certAdminToken" placeholder="(leave blank unless resetting counter)">
+    </div>
+    <div class="switch-row" style="gap:8px;">
+      <button id="certResetBtn" class="mini-btn">Reset counter</button>
+      <input type="number" id="certSetValue" placeholder="e.g. 100" style="width:90px;">
+      <button id="certSetBtn" class="mini-btn">Set</button>
+    </div>
+    <div id="certAdminStatus" class="hint" style="margin-top:-8px; margin-bottom:16px;"></div>
+
     <button id="closeSettingsBtn" class="primary">Done</button>
   </div>
 </div>

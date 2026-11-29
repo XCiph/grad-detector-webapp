@@ -1,0 +1,45 @@
+const { kv } = require('@vercel/kv');
+
+// 重置/设置计数器的管理接口。需要在 Vercel 项目的环境变量里设 CERT_ADMIN_TOKEN（自己挑一个随机字符串），
+// 调用方在 Authorization 头里带 "Bearer <token>"。网页端的 Settings 面板会调用这个接口。
+module.exports = async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.status(405).send('Method not allowed');
+    return;
+  }
+
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!process.env.CERT_ADMIN_TOKEN || token !== process.env.CERT_ADMIN_TOKEN) {
+    res.status(401).send('Unauthorized');
+    return;
+  }
+
+  let body = req.body;
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch (e) { body = {}; }
+  }
+  body = body || {};
+
+  try {
+    if (body.action === 'reset') {
+      await kv.set('cert_counter', 0);
+    } else if (body.action === 'set' && Number.isFinite(body.value)) {
+      await kv.set('cert_counter', Math.max(0, Math.floor(body.value)));
+    } else {
+      res.status(400).send('Bad request: action must be "reset", or "set" with a numeric value');
+      return;
+    }
+    const current = await kv.get('cert_counter');
+    res.status(200).json({ ok: true, counter: current });
+  } catch (e) {
+    res.status(500).send('Failed: ' + e.message);
+  }
+};
